@@ -1278,6 +1278,8 @@ pub fn load_mod(what: &str, path: &Path) -> Result<(), u32> {
 /// generation was unlocked by a mod, and the card's own answer about DLSS Frame Generation was
 /// passed over.
 pub fn load_mfg(what: &str, path: &Path) -> Result<(), u32> {
+    // Before it answers for the card: the pipeline library is named by the card's own identity.
+    crate::pipeline::note_real_adapters();
     load_mod(what, path)?;
     MFG_LOADED.store(true, Release);
     Ok(())

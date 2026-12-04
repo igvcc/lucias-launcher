@@ -373,10 +373,8 @@ impl Overlay {
         // Not the title's: the frame recorder leaves it out.
         #[cfg(feature = "diagnostics")]
         let _ours = crate::replay::record::unrecorded();
-        // Below the numbers panel while that is shown (the menu only).
-        #[cfg(feature = "diagnostics")]
-        let under = if is_menu { super::panel::lines_taken(height) } else { 0 };
-        #[cfg(not(feature = "diagnostics"))]
+        // At the top in every build: the panel no longer says how many lines it
+        // takes (`panel::lines_taken` is gone), which broke the diagnostics build.
         let under = {
             let _ = is_menu;
             0

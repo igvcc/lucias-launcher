@@ -714,15 +714,61 @@ const EARLY_FILE: &str = "early-pipelines.txt";
 /// Title pipelines listed for an early start, at most.
 const EARLY_MAX: usize = 100_000;
 
+/// The adapters as DXGI described them before a mod that answers for the card was loaded
+/// ([`note_real_adapters`]), else empty.
+static REAL_ADAPTERS: OnceLock<Vec<DXGI_ADAPTER_DESC1>> = OnceLock::new();
+
+/// Notes every adapter's own identity, before MFG Unlocker is loaded (`streamline::load_mfg`).
+///
+/// Why (RTX 3070, 2026-12-04): MFG Unlocker makes DXGI describe the card as an RTX 4090
+/// (device 0x2684 for 0x2488), and [`adapter_dir`] is named by that description. A start with
+/// the mod used a library of its own, `hardware-10de-2684-...` (209 MB), and one without it the
+/// card's (1.1 GB): every switch of the mod left the game making the pipelines the other
+/// library already held, in play. The card and its driver are the same, and so are the
+/// pipelines it makes, so both starts now use the card's own library.
+pub(crate) fn note_real_adapters() {
+    REAL_ADAPTERS.get_or_init(|| {
+        let mut all = Vec::new();
+        // SAFETY: plain DXGI enumeration on a factory of our own, released at the end.
+        unsafe {
+            let Ok(factory) = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0)) else {
+                return all;
+            };
+            let mut i = 0;
+            while let Ok(adapter) = factory.EnumAdapters1(i) {
+                if let Ok(desc) = adapter.GetDesc1() {
+                    all.push(desc);
+                }
+                i += 1;
+            }
+        }
+        all
+    });
+}
+
 fn device_adapter(device: &ID3D12Device) -> Option<DXGI_ADAPTER_DESC1> {
     // SAFETY: the queries use the live D3D12 device and DXGI adapters.
-    unsafe {
+    let desc = unsafe {
         let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).ok()?;
         let luid = device.GetAdapterLuid();
         let adapter: IDXGIAdapter1 = factory.EnumAdapterByLuid(luid)
             .or_else(|_| factory.EnumWarpAdapter()).ok()?;
         let desc = adapter.GetDesc1().ok()?;
-        (desc.AdapterLuid.HighPart == luid.HighPart && desc.AdapterLuid.LowPart == luid.LowPart).then_some(desc)
+        (desc.AdapterLuid.HighPart == luid.HighPart && desc.AdapterLuid.LowPart == luid.LowPart).then_some(desc)?
+    };
+    let real = REAL_ADAPTERS.get().and_then(|all| {
+        all.iter().find(|r| r.AdapterLuid.HighPart == desc.AdapterLuid.HighPart && r.AdapterLuid.LowPart == desc.AdapterLuid.LowPart)
+    });
+    match real {
+        Some(real) if (real.VendorId, real.DeviceId) != (desc.VendorId, desc.DeviceId) => {
+            tracing::info!(
+                described = format_args!("{:04x}-{:04x}", desc.VendorId, desc.DeviceId),
+                real = format_args!("{:04x}-{:04x}", real.VendorId, real.DeviceId),
+                "pipeline library: the card is described as another one (a mod); its own library is used"
+            );
+            Some(*real)
+        }
+        _ => Some(desc),
     }
 }
 

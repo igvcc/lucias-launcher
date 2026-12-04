@@ -1292,6 +1292,7 @@ pub(crate) mod host;
 pub mod known;
 #[cfg(windows)]
 mod library;
+pub(crate) use library::note_real_adapters;
 
 /// Saves the host pipeline library now (a process that is about to end at
 /// once, as the settings menu's save and close or restart ends it, would
