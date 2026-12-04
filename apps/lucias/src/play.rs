@@ -123,8 +123,7 @@ const SETTINGS: &[(&str, &str)] = &[
     // The card copies, the heaps' wait and the sending go to a second thread (mode 2 keeps the
     // submissions on the line's thread in the cases that could send one wrong frame): 5.5-7.5 ms
     // a frame off the busiest thread, 15.3-16.6 fps against 15.0 on the full route.
-    // USER TEST BUILD 2026-12-01: off while the rainbow-texture fault is bisected.
-    // ("LUCIAS_SUBMIT_SPLIT", "2"),
+    ("LUCIAS_SUBMIT_SPLIT", "2"),
     // USER TEST BUILD 2026-12-01: off while the rainbow-texture fault is bisected.
     // ("LUCIAS_OFF_LINE", "1"),
     ("LUCIAS_MAP_THREADS", "1"),

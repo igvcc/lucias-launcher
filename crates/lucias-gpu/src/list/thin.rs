@@ -493,10 +493,10 @@ fn back_list(kind: u32) -> This {
 }
 
 fn start() {
-    // Cap default workers at half the logical processors (2..=8) so 8-vCPU
-    // machines are not oversubscribed while 16+-vCPU rigs keep 8 workers.
+    // Cap default workers at half the logical processors (2..=16) so 8-vCPU
+    // machines are not oversubscribed while 24+-vCPU rigs use up to 12..16 workers.
     let default_threads = std::thread::available_parallelism()
-        .map(|n| (n.get() / 2).clamp(2, 8))
+        .map(|n| (n.get() / 2).clamp(2, 16))
         .unwrap_or(4);
     let threads = std::env::var("LUCIAS_THIN_THREADS")
         .ok()
