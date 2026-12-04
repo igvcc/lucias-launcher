@@ -4,6 +4,8 @@
 
 Repository: **https://github.com/igvcc/lucias-launcher**
 
+Discord: **https://discord.gg/tXEKpwrbb8**: help, test reports and news.
+
 > **Legally obtained games only.** This repository contains no game files, copyrighted assets, or keys. You must supply your own legally dumped Xbox Series files (`game_scarlett_master.exe` and game data). Lucias is not affiliated with or endorsed by Microsoft, NVIDIA, AMD, or any game publisher.
 
 ---
@@ -47,6 +49,27 @@ Measured in active gameplay (`>1,000 draws/frame`, 115 logged intervals) from `l
 | **1% Low (p99 steady-state)** | **17.7 FPS** (`56.6 ms` median p99; **20.2 – 22.0 FPS** / `45.4 – 49.5 ms` after shader warm-up) |
 | **Shader Pipeline Cache** | `2,697` pre-loaded (`~2 ms/each`), `3,244` compiled (`910 MB`), `0` host pipeline failures |
 | **Dropped Direct Draws** | `0` |
+
+### Latest measurements (2026-12-04, same rig, automated runs)
+
+Unattended runs (`scripts\bench.ps1`: the same save, standing in the same spot, 30 s warm-up then 90 s measured, about 6,200 draws/frame), Series S profile, DLSS Performance, two runs per setting:
+
+| Setting | FPS (run 1 / run 2) | Mean |
+| --- | --- | --- |
+| **Current defaults** (`LUCIAS_SUBMIT_SPLIT=2`) | 23.4 / 23.2 | **23.3** |
+| `LUCIAS_SUBMIT_SPLIT=0` | 20.9 / 22.4 | 21.7 (-7 %) |
+| `LUCIAS_SWEEP_OFF_THREAD=1` | 20.9 / 22.3 | 21.6 (-7 %) |
+| DLSS Frame Generation 2x (MFG Unlocker) | 20.8 rendered + 1,691 generated of 1,835 frames | |
+
+In a heavier scene (~10,000 draws/frame) the defaults gave 18.3 FPS and `LUCIAS_CARD_ALL=0` 16.6 (-9 %): keep it on.
+
+**What limits the frame rate:** the processor, not the graphics card. The thread that sends work to the card is busy 38-43 ms of a 43-55 ms frame, while the card works 0.5-2 ms. A faster GPU or a lower DLSS mode does not add frames, so **DLSS Quality looks better at the same FPS** than Performance.
+
+### Recent progress
+
+- **One pipeline cache with MFG Unlocker.** The mod makes the card look like an RTX 4090, and the cache was kept apart under that name, so the game compiled pipelines in play whenever the mod was on. The card's own cache is used now: with frame generation through the mod the 1.16 GB cache loaded and nothing was compiled in play.
+- **`LUCIAS_SUBMIT_SPLIT=2` is on by default.** Measured above: +7 % against off.
+- **The diagnostics build compiles again** (`cargo build --profile diag -p lucias --features diagnostics`), so `scripts\bench.ps1` can drive the menus and measure on its own.
 
 > **Note on 8 GB VRAM cards:** Keeping Ray Tracing off and using the `Series S` profile with a `3000 MB` soft texture budget (`LUCIAS_TEXTURE_SOFT_MB=3000`) keeps VRAM pressure stable and avoids heavy PCIe paging stutters.
 
