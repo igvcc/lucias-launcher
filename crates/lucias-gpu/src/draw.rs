@@ -8773,6 +8773,11 @@ static PASS_FRAME_NANOS: AtomicU64 = AtomicU64::new(0);
 /// or more later in such a burst (its slot shows what it showed until then,
 /// `LUCIAS_SHOW_NEW_LATER`).
 fn texspk_pass_ms() -> Option<u64> {
+    crate::live::pass_ms().or_else(start_pass_ms)
+}
+
+/// [`texspk_pass_ms`] as the start set it.
+pub(crate) fn start_pass_ms() -> Option<u64> {
     static MS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *MS.get_or_init(|| {
         std::env::var("LUCIAS_TEXSPK_PASS_MS")
@@ -8826,6 +8831,9 @@ fn texspk_cap_ms(
 
 /// [`crate::frame::spare`] in whole milliseconds.
 fn spare_ms() -> u64 {
+    if !crate::live::spare_on() {
+        return 0;
+    }
     crate::frame::spare().as_millis() as u64
 }
 

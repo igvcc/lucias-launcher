@@ -3617,8 +3617,11 @@ pub(crate) fn present_ends(presenting: Option<Presenting>) {
             if before.tries >= REARM_TRIES && rearm_round_due() {
                 before.tries = 0;
             }
-            let (after, rearm) =
-                stuck_step(before, calls.framegen_times, state.num_frames_actually_presented, rearm_presents());
+            // With the title's window behind another, frame generation shows one frame a present
+            // and a switch does not change that (2026-12-05: rounds of switches every 15 s while
+            // the player was in another window): not counted, and counted afresh when it is back.
+            let shown = if window_in_front() && crate::live::fg_rearm_on() { state.num_frames_actually_presented } else { 2 };
+            let (after, rearm) = stuck_step(before, calls.framegen_times, shown, rearm_presents());
             FG_STUCK.store(after.count, Relaxed);
             FG_TRIES.store(after.tries, Relaxed);
             if after.tries == REARM_TRIES && before.tries < REARM_TRIES {
@@ -3671,6 +3674,15 @@ const REARM_TRIES: u32 = 3;
 struct Stuck {
     count: u32,
     tries: u32,
+}
+
+/// Whether a window of this process is the one in front.
+fn window_in_front() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut process = 0;
+    // SAFETY: plain queries; room for the answer.
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };
+    process == std::process::id()
 }
 
 /// When frame generation was last switched off and on again for showing one frame a present.

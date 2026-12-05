@@ -679,6 +679,7 @@ fn provide() {
         );
         knobs::FPS_CAP.provide(cap, set_cap);
         knobs::STEADY_30.provide(steady, set_steady);
+        knobs::provide_tune(knobs::TuneHook { get: crate::live::get, set: crate::live::set });
         #[cfg(feature = "diagnostics")]
         knobs::RECORD.provide(recording, set_recording);
         knobs::provide_keyboard_elsewhere(|| crate::SETTINGS_MENU_OPEN.load(Relaxed));

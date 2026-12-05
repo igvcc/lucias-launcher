@@ -285,6 +285,7 @@ mod sampler;
 mod sampled;
 #[cfg(windows)]
 pub mod shader_cache;
+pub(crate) mod live;
 #[cfg(windows)]
 mod memory;
 #[cfg(windows)]

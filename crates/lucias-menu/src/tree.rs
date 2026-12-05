@@ -24,6 +24,7 @@ const SETTINGS: usize = 10;
 const DISPLAY: usize = 11;
 const MENU: usize = 12;
 const WARDROBE: usize = 13;
+const TUNING: usize = 14;
 
 // (The Lua mods' page, when the mods run, was the first page after Lucias's
 // own, and the mods' pages followed it: `crate::mods` is not in this tree.)
@@ -59,7 +60,7 @@ pub fn pages() -> Vec<Page> {
             title: "",
             items: Vec::new()
         };
-        WARDROBE + 1
+        TUNING + 1
     ];
     pages[MAIN] = Page {
         title: "Main menu",
@@ -474,6 +475,12 @@ pub fn pages() -> Vec<Page> {
                 DISPLAY,
             ),
             page("go.menu", "Menu", "The menu's size.", MENU),
+            page(
+                "go.tuning",
+                "Tuning",
+                "Speed and memory settings that take effect at once, to try what helps on this PC.",
+                TUNING,
+            ),
             action("settings.about", "About", "What this menu is."),
         ],
     };
@@ -504,6 +511,55 @@ pub fn pages() -> Vec<Page> {
             ),
         ],
     };
+    pages[TUNING] = Page {
+        title: "Tuning",
+        items: vec![
+            Item::new(
+                "tune.room",
+                "Texture room on the card",
+                "How much of the card's memory budget textures may fill. Lower: less spills into the PC's memory (8 GB cards with frame generation), textures sharp a little later.",
+                Kind::Number { min: 50.0, max: 95.0, step: 5.0, decimals: 0, suffix: " %" },
+            ),
+            Item::new(
+                "tune.soft",
+                "Texture copies kept in RAM",
+                "Past this, copies of textures idle for 5 s are let go. Lower: less RAM used on 16 GB PCs.",
+                Kind::Number { min: 1000.0, max: 6000.0, step: 250.0, decimals: 0, suffix: " MB" },
+            ),
+            Item::new(
+                "tune.pass",
+                "Texture time a frame",
+                "How long a frame may spend bringing textures in. Higher: textures sooner, frames may take longer.",
+                Kind::Number { min: 2.0, max: 40.0, step: 2.0, decimals: 0, suffix: " ms" },
+            ),
+            Item::new(
+                "tune.compile",
+                "Compiles at once (low RAM)",
+                "Shader compiles that may run together while free memory is low. Higher: shorter stalls on new effects, more RAM for a moment.",
+                Kind::Number { min: 1.0, max: 4.0, step: 1.0, decimals: 0, suffix: "" },
+            ),
+            toggle(
+                "tune.spare",
+                "Spare frame time to textures",
+                "Under a frame cap (Steady 30, FPS cap), the time a frame has left over brings textures in.",
+            ),
+            toggle(
+                "tune.submit_core",
+                "Submit thread on its own core",
+                "The thread every frame waits for gets one physical core to itself (no second thread on it). For 6+ core CPUs with SMT, as a Ryzen 5900X.",
+            ),
+            toggle(
+                "tune.coalesce",
+                "Skip repeated state calls",
+                "A list call that sets the same state again right after itself is not translated twice. Less work for the translating threads.",
+            ),
+            toggle(
+                "tune.fg_rearm",
+                "Restart frame gen after stalls",
+                "Frame generation that shows no generated frames after a stall is switched off and on again.",
+            ),
+        ],
+    };
     pages[MENU] = Page {
         title: "Menu",
         items: vec![Item::new(
@@ -524,6 +580,7 @@ pub fn pages() -> Vec<Page> {
 
 
 /// Why a runtime feature is missing.
+const NO_TUNE: &str = "Not available: the renderer of this run does not offer it.";
 const NO_STEADY: &str = "Not available: the renderer of this run does not offer it.";
 const NO_PANEL: &str =
     "Not in this build: the FPS panel is part of diagnostics builds (--features diagnostics).";
@@ -585,6 +642,12 @@ impl Backend for Lucias {
             }
             "display.panel" => Value::Bool(knobs::PANEL.get().unwrap_or(false)),
             "display.steady_30" => Value::Bool(knobs::STEADY_30.get().unwrap_or(false)),
+            "tune.spare" | "tune.fg_rearm" | "tune.submit_core" | "tune.coalesce" => {
+                Value::Bool(knobs::tune().and_then(|t| (t.get)(id)).is_some_and(|v| v >= 0.5))
+            }
+            id if id.starts_with("tune.") => {
+                knobs::tune().and_then(|t| (t.get)(id)).map_or(Value::None, Value::Number)
+            }
             "misc.record" => Value::Bool(knobs::RECORD.get().unwrap_or(false)),
             "misc.fps_cap" => Value::Index(cap_index(knobs::FPS_CAP.get().unwrap_or(Cap::Title))),
             "menu.scale" => Value::Number(f64::from(knobs::MENU_SCALE.get())),
@@ -604,6 +667,14 @@ impl Backend for Lucias {
             }
             ("display.panel", Value::Bool(on)) => knobs::PANEL.set(on)?,
             ("display.steady_30", Value::Bool(on)) => knobs::STEADY_30.set(on)?,
+            (id, Value::Bool(on)) if id.starts_with("tune.") => {
+                let hook = knobs::tune().ok_or(NO_TUNE)?;
+                return (hook.set)(id, f64::from(u8::from(on))).map(Some);
+            }
+            (id, Value::Number(v)) if id.starts_with("tune.") => {
+                let hook = knobs::tune().ok_or(NO_TUNE)?;
+                return (hook.set)(id, v).map(Some);
+            }
             ("misc.record", Value::Bool(on)) => {
                 knobs::RECORD.set(on)?;
                 return Ok(Some(
@@ -657,6 +728,7 @@ impl Backend for Lucias {
             "display.panel" if !knobs::PANEL.there() => Err(NO_PANEL.into()),
             "misc.record" if !knobs::RECORD.there() => Err(NO_RECORD.into()),
             "display.steady_30" if !knobs::STEADY_30.there() => Err(NO_STEADY.into()),
+            id if id.starts_with("tune.") => knobs::tune().map(|_| ()).ok_or_else(|| NO_TUNE.into()),
             "display.sharpen" | "misc.fps_cap" | "misc.screenshot" | "display.panel"
             | "misc.record" | "display.steady_30" => Ok(()),
             "world.speed" | "world.slow_motion"

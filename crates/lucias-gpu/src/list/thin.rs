@@ -613,6 +613,9 @@ impl Word for f32 {
 /// Whether a state call written again right after itself is left out of the
 /// stream (`LUCIAS_THIN_COALESCE=1`, off by default).
 fn coalesce() -> bool {
+    if let Some(live) = crate::live::coalesce() {
+        return live;
+    }
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("LUCIAS_THIN_COALESCE").is_some_and(|v| v == "1"))
 }

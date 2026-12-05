@@ -60,7 +60,7 @@ const TRUSTED_AFTER: u64 = 4;
 const SAMPLE_MS: u64 = 250;
 /// Under the soft floor of free memory: the most compiles at once when the ones measured are
 /// small ([`State::try_start`]), and the least a compile is counted as taking there.
-const SOFT_MOST: usize = 4;
+pub(crate) const SOFT_MOST: usize = 4;
 const SOFT_LEAST: u64 = 32 * MB;
 /// The log line comes this often while compiles run or have started.
 const LINE_MS: u64 = 5_000;
@@ -188,7 +188,7 @@ impl State {
         // took 0 MB on average and 44 MB at most. The commit floor, the hard
         // one, is asked as before (`admit`).
         if verdict == Verdict::Throttle
-            && self.running.len() < SOFT_MOST
+            && self.running.len() < crate::live::compile_low().unwrap_or(SOFT_MOST)
             && let (Some(small), Some(f)) = (self.estimator.measured_small(), figures)
         {
             let each = small.max(SOFT_LEAST).saturating_mul(2);

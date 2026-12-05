@@ -273,6 +273,98 @@ fn carve_submit_core_alone() {
     tracing::info!(core, set = id, "a physical core kept for the submitting thread alone, every other thread off it (LUCIAS_SUBMIT_CORE_ALONE=1)");
 }
 
+/// The F4 menu's live "Submit thread on its own core" (Tuning): the set id the submitting thread
+/// is to run on alone (0: none), and the one it was last put on by this ([`submit_alone_tick`]).
+static ALONE_WANT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static ALONE_APPLIED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The switch was used: the submitting thread follows [`ALONE_WANT`] from then on.
+static ALONE_LIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the live switch has a core kept now.
+pub(crate) fn submit_alone_live() -> bool {
+    ALONE_WANT.load(std::sync::atomic::Ordering::Acquire) != 0
+}
+
+/// [`carve_submit_core_alone`] while the title runs (F4 > Settings > Tuning), on or off: every
+/// other thread of the process is moved off the last physical core (the process's default sets,
+/// which the threads without sets of their own follow at once), and the submitting thread onto
+/// it at its next submission ([`submit_alone_tick`]); off puts the default sets back.
+///
+/// Why live: the submitting thread is busy 38-52 ms of a 43-56 ms frame on a Ryzen 9 5900X
+/// (2026-12-04/05), and an SMT sibling running a translating or title thread slows it; whether
+/// a core of its own pays on 12 cores (one run on an 8-core laptop was inside the noise) is
+/// a thing to try in play.
+pub(crate) fn set_submit_alone_live(on: bool) -> Result<String, String> {
+    use std::sync::atomic::Ordering::Release;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessAffinityMask, SetProcessDefaultCpuSets};
+    ALONE_LIVE.store(true, Release);
+    if !on {
+        // SAFETY: our own process; no list: the process's default sets are cleared.
+        unsafe { SetProcessDefaultCpuSets(GetCurrentProcess(), std::ptr::null(), 0) };
+        ALONE_WANT.store(0, Release);
+        return Ok("The submitting thread shares the cores again.".into());
+    }
+    if placed().is_some() {
+        return Err("Not available: the process is already placed on one half of the cache (LUCIAS_CACHE_CORES).".into());
+    }
+    let sets = cpu_sets();
+    let classes: Vec<(u32, u8)> = sets.iter().map(|s| (s.0, s.1)).collect();
+    if !fast_of(&classes).is_empty() {
+        return Err("Not available: a processor with two kinds of cores keeps it on the fast ones already.".into());
+    }
+    let mut cores: Vec<u8> = sets.iter().map(|s| s.3).collect();
+    cores.sort_unstable();
+    cores.dedup();
+    if cores.len() < 6 || sets.len() < cores.len() * 2 {
+        return Err("Not available: fewer than six cores, or no SMT.".into());
+    }
+    let core = *cores.last().expect("six cores or more");
+    let Some(&(id, ..)) = sets.iter().filter(|s| s.3 == core).min_by_key(|s| s.2) else {
+        return Err("Not available: the core's sets were not found.".into());
+    };
+    let others: Vec<u32> = sets.iter().filter(|s| s.3 != core).map(|s| s.0).collect();
+    let every = sets.iter().fold(0usize, |m, s| m | 1 << s.2);
+    let (mut ours, mut all) = (0usize, 0usize);
+    // SAFETY: this process's own masks.
+    if unsafe { GetProcessAffinityMask(GetCurrentProcess(), &mut ours, &mut all) } != 0 && ours & every != every {
+        return Err("Not available: the process was started with an affinity mask.".into());
+    }
+    // SAFETY: our own process and a list of the system's own set ids.
+    if unsafe { SetProcessDefaultCpuSets(GetCurrentProcess(), others.as_ptr(), others.len() as u32) } == 0 {
+        return Err(format!("Not done: the process's sets were refused ({}).", std::io::Error::last_os_error()));
+    }
+    ALONE_WANT.store(id, Release);
+    Ok(format!("Physical core {core} is kept for the submitting thread alone."))
+}
+
+/// On the submitting thread, at each submission: follows the live switch
+/// ([`set_submit_alone_live`]) when it changed since the last look. Nothing until it is used.
+pub(crate) fn submit_alone_tick() {
+    use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, SetThreadSelectedCpuSets, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST,
+    };
+    if !ALONE_LIVE.load(Relaxed) {
+        return;
+    }
+    let want = ALONE_WANT.load(Acquire);
+    if ALONE_APPLIED.swap(want, AcqRel) == want {
+        return;
+    }
+    let ids = [want];
+    // SAFETY: our own thread; a valid set id, or none (its selection cleared).
+    unsafe {
+        if want != 0 {
+            SetThreadSelectedCpuSets(GetCurrentThread(), ids.as_ptr(), 1);
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        } else {
+            SetThreadSelectedCpuSets(GetCurrentThread(), std::ptr::null(), 0);
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        }
+    }
+    tracing::info!(set = want, "the submitting thread follows the F4 menu's own-core switch");
+}
+
 /// Whether [`carve_submit_core_alone`] kept a core for the submitting thread.
 static SUBMIT_ALONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

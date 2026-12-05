@@ -88,6 +88,7 @@ const ID_CHK_NO_DEMAND: usize = 328;
 const ID_CHK_JOIN_PARTS: usize = 329;
 const ID_CHK_SILENT_AUDIO: usize = 330;
 const ID_CHK_GAME_ACTIONS: usize = 331;
+const ID_CHK_ZEN3: usize = 332;
 
 const ID_CHK_F3_START: usize = 340;
 const ID_CHK_FPS_LINE: usize = 341;
@@ -357,6 +358,7 @@ fn save_settings(hwnd: HWND) -> BTreeMap<String, String> {
     map.insert("LUCIAS_JOIN_PARTS".into(), if is_checked(hwnd, ID_CHK_JOIN_PARTS) { "8" } else { "1" }.into());
     map.insert("LUCIAS_SILENT_AUDIO".into(), if is_checked(hwnd, ID_CHK_SILENT_AUDIO) { "1" } else { "0" }.into());
     map.insert("LUCIAS_GAME_ACTIONS".into(), if is_checked(hwnd, ID_CHK_GAME_ACTIONS) { "1" } else { "0" }.into());
+    map.insert(LAUNCH_ZEN3.into(), if is_checked(hwnd, ID_CHK_ZEN3) { "1" } else { "0" }.into());
 
     map.insert("LUCIAS_PANEL".into(), if is_checked(hwnd, ID_CHK_F3_START) { "1" } else { "0" }.into());
     map.insert("LUCIAS_FPS_LINE".into(), if is_checked(hwnd, ID_CHK_FPS_LINE) { "1" } else { "0" }.into());
@@ -380,11 +382,46 @@ fn save_settings(hwnd: HWND) -> BTreeMap<String, String> {
     map
 }
 
+/// The launcher's setting for starting the game with the build made for Ryzen 5000
+/// (`scriptsuild-zen3.ps1`: `-C target-cpu=znver3`), `lucias-zen3.exe` beside this one.
+const LAUNCH_ZEN3: &str = "LUCIAS_LAUNCH_ZEN3";
+
+/// The program the game is started with: `lucias-zen3.exe` beside this one when the setting
+/// asks for it, the file is there and this processor runs its instructions (Zen 3's: AVX2,
+/// BMI2, FMA, VAES, VPCLMULQDQ; an older one would stop at its first such instruction); else
+/// this one, and the launcher's console says why.
+fn game_exe(this: &Path) -> PathBuf {
+    let asked = std::fs::read_to_string(settings_path())
+        .unwrap_or_default()
+        .lines()
+        .any(|l| l.trim() == format!("{LAUNCH_ZEN3}=1"));
+    if !asked {
+        return this.to_path_buf();
+    }
+    let zen3 = this.with_file_name("lucias-zen3.exe");
+    if !zen3.is_file() {
+        log_line(format!("Ryzen 5000 build asked, but {} is not there (scripts/build-zen3.ps1 makes it): the plain build starts.", zen3.display()));
+        return this.to_path_buf();
+    }
+    let runs = std::arch::is_x86_feature_detected!("avx2")
+        && std::arch::is_x86_feature_detected!("bmi2")
+        && std::arch::is_x86_feature_detected!("fma")
+        && std::arch::is_x86_feature_detected!("vaes")
+        && std::arch::is_x86_feature_detected!("vpclmulqdq");
+    if !runs {
+        log_line("Ryzen 5000 build asked, but this processor lacks its instructions: the plain build starts.");
+        return this.to_path_buf();
+    }
+    log_line("Starting the Ryzen 5000 build (lucias-zen3.exe).");
+    zen3
+}
+
 fn spawn_embedded(args: Vec<String>) {
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(this) = std::env::current_exe() else {
         log_line("Error: could not resolve current lucias.exe path");
         return;
     };
+    let exe = game_exe(&this);
     let dir = exe.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
     log_line(format!("> {} {}", exe.display(), args.join(" ")));
     let child = Command::new(&exe)
@@ -553,6 +590,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             add_check(hwnd, inst, "Join Submissions (LUCIAS_JOIN_PARTS=8)", get_val(&cfg, "LUCIAS_JOIN_PARTS", "8") == "8", 450, 222, 390, ID_CHK_JOIN_PARTS, ui_font, &mut t1);
             add_check(hwnd, inst, "Silent Audio Fallback (LUCIAS_SILENT_AUDIO=1)", get_val(&cfg, "LUCIAS_SILENT_AUDIO", "1") == "1", 450, 252, 390, ID_CHK_SILENT_AUDIO, ui_font, &mut t1);
             add_check(hwnd, inst, "F4 Mod Menu & Cheats (LUCIAS_GAME_ACTIONS=1)", get_val(&cfg, "LUCIAS_GAME_ACTIONS", "1") == "1", 450, 282, 390, ID_CHK_GAME_ACTIONS, ui_font, &mut t1);
+            add_check(hwnd, inst, "Ryzen 5000 Optimized Build (lucias-zen3.exe)", get_val(&cfg, LAUNCH_ZEN3, "0") == "1", 36, 312, 390, ID_CHK_ZEN3, ui_font, &mut t1);
 
             let mut t2 = Vec::new();
             add_check(hwnd, inst, "Show F3 Stats Panel on Start (LUCIAS_PANEL=1)", get_val(&cfg, "LUCIAS_PANEL", "0") == "1", 36, 132, 420, ID_CHK_F3_START, ui_font, &mut t2);

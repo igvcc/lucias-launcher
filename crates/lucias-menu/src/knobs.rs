@@ -209,6 +209,23 @@ pub static RECORD: Owned<bool> = Owned::new();
 /// Steady 30: the title's frames held to 15 a second and frame generation at 2x, a frame
 /// shown every 33 ms (the renderer's frame clock and frame generation; switched live).
 pub static STEADY_30: Owned<bool> = Owned::new();
+
+/// The Tuning page's settings, by item id (`tune.*`): what is in force, and a change (the
+/// renderer's `live` settings; switches are 0 or 1). Set once by the renderer.
+pub struct TuneHook {
+    pub get: fn(&str) -> Option<f64>,
+    pub set: fn(&str, f64) -> Result<String, String>,
+}
+
+static TUNE: OnceLock<TuneHook> = OnceLock::new();
+
+pub fn provide_tune(hook: TuneHook) {
+    let _ = TUNE.set(hook);
+}
+
+pub fn tune() -> Option<&'static TuneHook> {
+    TUNE.get()
+}
 /// The frame-rate cap: the renderer's own, which its F1 menu changes too.
 pub static FPS_CAP: Owned<Cap> = Owned::new();
 /// DLSS's sharpness, 0 to 1 (`LUCIAS_DLSS_SHARPNESS`): there when the

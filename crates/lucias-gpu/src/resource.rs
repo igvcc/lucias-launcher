@@ -3930,7 +3930,9 @@ pub(crate) fn room_line(budget: u64) -> u64 {
         return texres::target(budget) + face_headroom_bytes();
     }
     static SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let percent = if *SET.get_or_init(|| std::env::var_os("LUCIAS_TEXTURE_ROOM_PERCENT").is_some()) {
+    let percent = if let Some(live) = crate::live::room_percent() {
+        Some(live)
+    } else if *SET.get_or_init(|| std::env::var_os("LUCIAS_TEXTURE_ROOM_PERCENT").is_some()) {
         Some(room_percent())
     } else {
         None
@@ -4468,6 +4470,9 @@ fn empty_working_set() -> bool {
 /// that limit turned the cafe black (run f-l12: 4,731 passes made none for
 /// lack of room) while copies idle for seconds stayed.
 pub(crate) fn soft_budget() -> Option<u64> {
+    if let Some(live) = crate::live::soft_budget() {
+        return Some(live);
+    }
     static SOFT: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *SOFT.get_or_init(|| {
         let mb = std::env::var("LUCIAS_TEXTURE_SOFT_MB").ok()?.trim().parse::<u64>().ok()?;
