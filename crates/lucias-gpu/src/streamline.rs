@@ -3620,7 +3620,14 @@ pub(crate) fn present_ends(presenting: Option<Presenting>) {
             // With the title's window behind another, frame generation shows one frame a present
             // and a switch does not change that (2026-12-05: rounds of switches every 15 s while
             // the player was in another window): not counted, and counted afresh when it is back.
-            let shown = if window_in_front() && crate::live::fg_rearm_on() { state.num_frames_actually_presented } else { 2 };
+            if state.num_frames_actually_presented >= 2 {
+                FG_EVER_GENERATED.store(true, Relaxed);
+            }
+            // With the switches off (F4 Tuning), still switched again while it has not shown one
+            // generated frame since it was turned on: stuck from the start it stayed so for a
+            // whole run (2026-12-05, 0 of 5,358 presents generated, the switch saved off).
+            let watch = crate::live::fg_rearm_on() || !FG_EVER_GENERATED.load(Relaxed);
+            let shown = if window_in_front() && watch { state.num_frames_actually_presented } else { 2 };
             let (after, rearm) = stuck_step(before, calls.framegen_times, shown, rearm_presents());
             FG_STUCK.store(after.count, Relaxed);
             FG_TRIES.store(after.tries, Relaxed);
@@ -3684,6 +3691,9 @@ fn window_in_front() -> bool {
     unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };
     process == std::process::id()
 }
+
+/// Frame generation has shown a generated frame since the start.
+static FG_EVER_GENERATED: AtomicBool = AtomicBool::new(false);
 
 /// When frame generation was last switched off and on again for showing one frame a present.
 static LAST_REARM: Mutex<Option<std::time::Instant>> = Mutex::new(None);

@@ -83,6 +83,9 @@ struct Closure {
 /// What the menu (or the test script) asks the title's thread to do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
+    /// The F4 menu's Steady mode as its switch sets it (0 off, 30, 40), for a test without the
+    /// keyboard (`steady <0|30|40>`): the same call the menu makes, the renderer's.
+    Steady(u32),
     /// One of the title's own cheats, by its number in the title's table.
     Cheat(u32),
     /// The player's wanted level; 0 clears it.
@@ -385,6 +388,7 @@ fn parse_command(text: &str) -> Result<Command, String> {
     };
     Ok(Command::Do(match name {
         "info" => Request::Info,
+        "steady" => Request::Steady(u32::try_from(int(0)?).map_err(|_| "steady: 0, 30 or 40")?),
         "cheat" => Request::Cheat(u32::try_from(int(0)?).map_err(|_| "cheat: a number from 0 on")?),
         "wanted" => Request::Wanted(int(0)?),
         "time" => Request::Time {
@@ -918,6 +922,15 @@ impl Game {
             }
             // SAFETY: forwarded from this function's contract.
             Request::Info => Ok(unsafe { self.info(frame) }),
+            Request::Steady(rate) => {
+                use lucias_menu::knobs::{STEADY_30, STEADY_40};
+                let done = match rate {
+                    30 => STEADY_30.set(true),
+                    40 => STEADY_40.set(true),
+                    _ => STEADY_30.set(false).and(STEADY_40.set(false)),
+                };
+                done.map(|()| format!("steady {rate} set as the F4 menu sets it"))
+            }
         }
     }
 
