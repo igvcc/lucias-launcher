@@ -65,10 +65,32 @@ In a heavier scene (~10,000 draws/frame) the defaults gave 18.3 FPS and `LUCIAS_
 
 **What limits the frame rate:** the processor, not the graphics card. The thread that sends work to the card is busy 38-43 ms of a 43-55 ms frame, while the card works 0.5-2 ms. A faster GPU or a lower DLSS mode does not add frames, so **DLSS Quality looks better at the same FPS** than Performance.
 
+### Steady frame rate with frame generation (2026-12-05)
+
+F4 > Settings > Display. The game renders at a fixed rate and DLSS frame generation (2x) makes the rest, so a new frame reaches the screen at an even pace. Measured on the same rig (DLSS Quality, 180 s each, unattended):
+
+| Mode | Rendered fps | Shown | Hitches / min | Frame-to-frame variability | CPU / GPU busy |
+| --- | --- | --- | --- | --- | --- |
+| Frame gen 2x, no cap | 23.4 (varies) | ~47, uneven | 7 | 26.9 ms | 67 % / 89 % |
+| **Steady 40** (EXP) | 20 | ~40 | 1.3 | 8.1 ms | 58 % / 76 % |
+| **Steady 30** | 15 | ~30 | 0 | 4.0 ms | 40 % / 56 % |
+
+### F4 Tuning page (live, saved for the next start)
+
+F4 > Settings > Tuning changes speed and memory settings while the game runs, and each change is kept in `lucias-settings.txt`. Items marked **EXP** are experiments. Findings on the test rig (16 GB RAM, 8 GB card):
+
+- **Texture room on the card** 80-85 % and **Texture copies kept in RAM** 1000-2000 MB kept memory in check; at 95 % the card overflowed into system memory and fps fell in long sessions.
+- **Max wait for new screen effects** (e.g. 500 ms) turns multi-second freezes in new places (a new full-screen effect's shader compiling, 0.7-1.8 s each) into a moment without that effect.
+- **Audio decoder priority**: highest is now the default (a voice's ring was found empty 13 % of the time at above-normal, 6 % at highest).
+- **EXP (next start)** switches pack small, slots off the line thread, release idle mirrors, lazy copy-back and due index together saved about 230 MB of video memory with no loss. **Present queue: leave off** (frame-to-frame variability 4.5 -> 38 ms).
+
 ### Recent progress
 
 - **One pipeline cache with MFG Unlocker.** The mod makes the card look like an RTX 4090, and the cache was kept apart under that name, so the game compiled pipelines in play whenever the mod was on. The card's own cache is used now: with frame generation through the mod the 1.16 GB cache loaded and nothing was compiled in play.
 - **`LUCIAS_SUBMIT_SPLIT=2` is on by default.** Measured above: +7 % against off.
+- **Fewer stalls in play.** Pipeline compiles no longer queue one at a time under low free RAM (compile waits 82 s -> 0.4 s a session), host copies of buffers are made outside a global lock (a 14 ms convoy of ten threads in a profile), and the warm-up is kept per shader translator instead of per exe.
+- **F4 menu fixes.** FPS cap, world speed and slow motion work; the wanted level is shown as asked while the game applies it (it never applies inside a safehouse).
+- **Ryzen 5000 build** (launcher, Performance tab): `lucias-zen3.exe`, built by `scripts/build-zen3.ps1`; not published, it needs a Zen 3-class CPU.
 - **The diagnostics build compiles again** (`cargo build --profile diag -p lucias --features diagnostics`), so `scripts\bench.ps1` can drive the menus and measure on its own.
 
 > **Note on 8 GB VRAM cards:** Keeping Ray Tracing off and using the `Series S` profile with a `3000 MB` soft texture budget (`LUCIAS_TEXTURE_SOFT_MB=3000`) keeps VRAM pressure stable and avoids heavy PCIe paging stutters.
