@@ -191,6 +191,9 @@ pub(crate) fn get(id: &str) -> Option<f64> {
             let var = NEXT_START.iter().find(|(i, _)| *i == id).map(|(_, v)| *v)?;
             Some(f64::from(u8::from(next_start_value(var))))
         }
+        "tune.next_land_threads" => Some(f64::from(next_start_number("LUCIAS_LAND_THREADS").unwrap_or_else(|| {
+            std::thread::available_parallelism().map_or(2, |n| n.get() / 4).clamp(1, 4) as u32
+        }))),
         "tune.next_frames_ahead" => Some(f64::from(next_start_number("LUCIAS_SUBMIT_FRAMES").unwrap_or(1))),
         "tune.next_window_kb" => Some(f64::from(next_start_number("LUCIAS_WINDOW_KB").unwrap_or(4096))),
         "tune.next_list_threads" => Some(
@@ -265,6 +268,10 @@ pub(crate) fn set(id: &str, value: f64) -> Result<String, String> {
             persist("LUCIAS_LATE_FENCE", if value >= 0.5 { "1" } else { "0" });
             LATE_FENCE.store(if value >= 0.5 { 2 } else { 1 }, Relaxed);
             format!("EXP late fence {}.", if value >= 0.5 { "on" } else { "off" })
+        }
+        "tune.next_land_threads" => {
+            persist("LUCIAS_LAND_THREADS", &whole(1.0, 16.0).to_string());
+            format!("{} landing threads from the next start.", whole(1.0, 16.0))
         }
         "tune.next_frames_ahead" => {
             persist("LUCIAS_SUBMIT_FRAMES", &whole(0.0, 3.0).to_string());

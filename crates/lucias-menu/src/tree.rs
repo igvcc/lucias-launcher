@@ -601,6 +601,12 @@ pub fn pages() -> Vec<Page> {
                 "Presents go through a queue of their own instead of waiting for the frame before to be sent. Was off because distant trees flickered now and then; watch trees.",
             ),
             Item::new(
+                "tune.next_land_threads",
+                "EXP (next start): Landing threads",
+                "Threads that bring the card's results back and run the heap-view pass (start: a quarter of the processor's threads, at most 4). 8 on a Ryzen 9 5900X: lists waited 70 -> 28 ms for that pass in 3 frames, fps the same.",
+                Kind::Number { min: 1.0, max: 16.0, step: 1.0, decimals: 0, suffix: "" },
+            ),
+            Item::new(
                 "tune.next_frames_ahead",
                 "EXP (next start): Frames ahead",
                 "How many frames the game may run ahead of what is sent to the card (start: 1). 2: steadier frame times, one frame more latency; 0: least latency.",
