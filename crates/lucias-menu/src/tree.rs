@@ -506,7 +506,7 @@ pub fn pages() -> Vec<Page> {
             ),
             toggle(
                 "display.steady_30",
-                "Steady 30 (frame gen)",
+                "EXP: Steady 30 (frame gen)",
                 "A frame every 33 ms: the game renders 15 a second and frame generation (2x) makes the rest. The time left over loads textures sooner. Off: as before.",
             ),
         ],
@@ -538,6 +538,12 @@ pub fn pages() -> Vec<Page> {
                 "Shader compiles that may run together while free memory is low. Higher: shorter stalls on new effects, more RAM for a moment.",
                 Kind::Number { min: 1.0, max: 4.0, step: 1.0, decimals: 0, suffix: "" },
             ),
+            Item::new(
+                "tune.screen_wait",
+                "Max wait for new screen effects",
+                "How long the game stands still for a new full-screen effect's shader (start: 10000 ms). Shorter: no freeze, the frame may show without that effect for a moment.",
+                Kind::Number { min: 50.0, max: 10000.0, step: 250.0, decimals: 0, suffix: " ms" },
+            ),
             toggle(
                 "tune.spare",
                 "Spare frame time to textures",
@@ -545,7 +551,7 @@ pub fn pages() -> Vec<Page> {
             ),
             toggle(
                 "tune.submit_core",
-                "Submit thread on its own core",
+                "EXP: Submit thread on its own core",
                 "The thread every frame waits for gets one physical core to itself (no second thread on it). For 6+ core CPUs with SMT, as a Ryzen 5900X.",
             ),
             Item::new(
@@ -556,8 +562,49 @@ pub fn pages() -> Vec<Page> {
             ),
             toggle(
                 "tune.coalesce",
-                "Skip repeated state calls",
+                "EXP: Skip repeated state calls",
                 "A list call that sets the same state again right after itself is not translated twice. Less work for the translating threads.",
+            ),
+            toggle(
+                "tune.exp_late_fence",
+                "EXP: Don't hold work behind sent fences",
+                "Experimental (from VIctory-xmem, not measured there). Work waiting for a fence whose signal is already sent to the card goes on without the CPU waiting. Off if anything looks wrong.",
+            ),
+            toggle(
+                "tune.exp_due_index",
+                "EXP: Texture due index (next start)",
+                "Experimental, from the next start. The texture queue looks only at textures due now instead of all of them. Measured on an RTX 3060: frames 82.9 -> 77.8 ms.",
+            ),
+            toggle(
+                "tune.next_pack_small",
+                "EXP (next start): Pack small card buffers",
+                "The card-side hashes of copies share one buffer: about 190 MB less video memory. Was off while a rainbow-texture fault was looked for; watch textures.",
+            ),
+            toggle(
+                "tune.next_off_line",
+                "EXP (next start): Slots off the line thread",
+                "Texture slots written by the sending thread, not the preparing one: about 1.7 ms shorter frames where measured. Was off while a rainbow-texture fault was looked for.",
+            ),
+            toggle(
+                "tune.next_no_mirror",
+                "EXP (next start): Release idle CPU mirrors",
+                "Copies no shader wrote for 1,800 frames (about 90 s) give their system-memory mirror back. Against memory growing in long sessions.",
+            ),
+            toggle(
+                "tune.next_lazy_back",
+                "EXP (next start): Lazy copy-back",
+                "What shaders write stays on the card until the CPU touches it: less copied back each frame.",
+            ),
+            toggle(
+                "tune.next_present_queue",
+                "EXP (next start): Present queue",
+                "Presents go through a queue of their own instead of waiting for the frame before to be sent. Was off because distant trees flickered now and then; watch trees.",
+            ),
+            Item::new(
+                "tune.next_list_threads",
+                "EXP (next start): List threads",
+                "Threads translating the game's command lists (now half the processor's threads, at most 16). Fewer leave cores to the game and its sound; more translate faster.",
+                Kind::Number { min: 2.0, max: 16.0, step: 1.0, decimals: 0, suffix: "" },
             ),
             toggle(
                 "tune.fg_rearm",
@@ -648,7 +695,9 @@ impl Backend for Lucias {
             }
             "display.panel" => Value::Bool(knobs::PANEL.get().unwrap_or(false)),
             "display.steady_30" => Value::Bool(knobs::STEADY_30.get().unwrap_or(false)),
-            "tune.spare" | "tune.fg_rearm" | "tune.submit_core" | "tune.coalesce" => {
+            "tune.spare" | "tune.fg_rearm" | "tune.submit_core" | "tune.coalesce" | "tune.exp_late_fence"
+            | "tune.exp_due_index" | "tune.next_pack_small" | "tune.next_off_line" | "tune.next_no_mirror"
+            | "tune.next_lazy_back" | "tune.next_present_queue" => {
                 Value::Bool(knobs::tune().and_then(|t| (t.get)(id)).is_some_and(|v| v >= 0.5))
             }
             "tune.audio" => knobs::AUDIO_PRIORITY.get().map_or(Value::None, |v| Value::Number(f64::from(v))),

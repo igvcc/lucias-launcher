@@ -590,6 +590,10 @@ fn wait_budget() -> Duration {
 /// As [`wait_budget`], for passes over the screen (`LUCIAS_SCREEN_WAIT_MS`,
 /// 10 s; 0: like the others). Below the title's 30 s watchdog.
 fn screen_budget() -> Duration {
+    // (Live from the F4 menu's Tuning page; 0 there is "the start's".)
+    if let Some(ms) = crate::live::screen_wait_ms() {
+        return Duration::from_millis(ms);
+    }
     static BUDGET: OnceLock<Duration> = OnceLock::new();
     *BUDGET.get_or_init(|| {
         let millis = std::env::var("LUCIAS_SCREEN_WAIT_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(10_000);

@@ -14,6 +14,8 @@ static ROOM_PERCENT: AtomicU32 = AtomicU32::new(0);
 static SOFT_MB: AtomicU32 = AtomicU32::new(0);
 /// The texture pass's time a frame, in ms (0: the start's).
 static PASS_MS: AtomicU32 = AtomicU32::new(0);
+/// The most a pass over the screen waits for its pipeline, in ms (0: the start's, 10 s).
+static SCREEN_WAIT_MS: AtomicU32 = AtomicU32::new(0);
 /// Compiles at once under the soft floor of free memory (0: the start's).
 static COMPILE_LOW: AtomicU32 = AtomicU32::new(0);
 /// The time frames have left over is not given to textures.
@@ -57,6 +59,17 @@ fn start_env(name: &str) -> Option<u32> {
     std::env::var(name).ok().and_then(|v| v.trim().parse().ok())
 }
 
+/// How long a pass over the screen waits for its pipeline at most (`pipeline::make`): at the
+/// start's 10 s, five new screen effects in a row stood the game 7-8 s on an RTX 3070 / 16 GB
+/// with compiles queued under low free memory (2026-12-05). Shorter: the frame is drawn
+/// without the effect until it is made.
+pub(crate) fn screen_wait_ms() -> Option<u64> {
+    static START: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    set_or_none(&SCREEN_WAIT_MS)
+        .or_else(|| *START.get_or_init(|| start_env("LUCIAS_SCREEN_WAIT_MS").filter(|&ms| ms > 0)))
+        .map(u64::from)
+}
+
 pub(crate) fn compile_low() -> Option<usize> {
     static START: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     set_or_none(&COMPILE_LOW)
@@ -78,6 +91,59 @@ pub(crate) fn fg_rearm_on() -> bool {
         return !FG_REARM_OFF.load(Relaxed);
     }
     !*START_OFF.get_or_init(|| start_env("LUCIAS_FRAMEGEN_REARM_OFF") == Some(1))
+}
+
+/// Experimental switches (EXP on the page), read at each use: 0 the start's, 1 off, 2 on.
+static LATE_FENCE: AtomicU32 = AtomicU32::new(0);
+
+fn exp(v: &AtomicU32, start: &'static std::sync::OnceLock<bool>, name: &str) -> bool {
+    match v.load(Relaxed) {
+        1 => false,
+        2 => true,
+        _ => *start.get_or_init(|| start_env(name) == Some(1)),
+    }
+}
+
+/// `LUCIAS_LATE_FENCE`: work behind a fence whose signal is already in the line is not held
+/// on the CPU (`crate::host::late_fence_met`).
+pub(crate) fn late_fence() -> bool {
+    static START: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    exp(&LATE_FENCE, &START, "LUCIAS_LATE_FENCE")
+}
+
+/// Switches read once at the start, offered on the page as experiments for the next start
+/// (EXP, next start): the item's id and the switch saved for it ([`persist`]).
+const NEXT_START: [(&str, &str); 6] = [
+    ("tune.next_present_queue", "LUCIAS_PRESENT_QUEUE"),
+    ("tune.exp_due_index", "LUCIAS_DUE_INDEX"),
+    ("tune.next_pack_small", "LUCIAS_PACK_SMALL"),
+    ("tune.next_off_line", "LUCIAS_OFF_LINE"),
+    ("tune.next_no_mirror", "LUCIAS_NO_MIRROR"),
+    ("tune.next_lazy_back", "LUCIAS_LAZY_BACK"),
+];
+
+/// What the settings file will start the next run with for `var` (else this run's).
+fn next_start_value(var: &str) -> bool {
+    let saved = crate::host::settings_file()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| {
+            text.lines()
+                .rev()
+                .find_map(|line| line.trim().strip_prefix(var)?.strip_prefix('=').map(|v| v.trim() == "1"))
+        });
+    saved.unwrap_or_else(|| start_env(var) == Some(1))
+}
+
+/// [`next_start_value`] for a number.
+fn next_start_number(var: &str) -> Option<u32> {
+    crate::host::settings_file()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| {
+            text.lines()
+                .rev()
+                .find_map(|line| line.trim().strip_prefix(var)?.strip_prefix('=')?.trim().parse().ok())
+        })
+        .or_else(|| start_env(var))
 }
 
 /// The page changed these switches: the start's value no longer counts.
@@ -116,9 +182,20 @@ pub(crate) fn get(id: &str) -> Option<f64> {
         "tune.soft" => n(soft_budget().or_else(crate::resource::soft_budget).map(|b| b >> 20)).or(Some(0.0)),
         "tune.pass" => n(pass_ms().or_else(crate::draw::start_pass_ms)).or(Some(0.0)),
         "tune.compile" => Some(compile_low().unwrap_or(crate::compilemem::SOFT_MOST) as f64),
+        "tune.screen_wait" => Some(screen_wait_ms().unwrap_or(10_000) as f64),
         "tune.spare" => Some(f64::from(u8::from(spare_on()))),
         "tune.fg_rearm" => Some(f64::from(u8::from(fg_rearm_on()))),
         "tune.submit_core" => Some(f64::from(u8::from(crate::cores::submit_alone_live()))),
+        "tune.exp_late_fence" => Some(f64::from(u8::from(late_fence()))),
+        id if NEXT_START.iter().any(|(i, _)| *i == id) => {
+            let var = NEXT_START.iter().find(|(i, _)| *i == id).map(|(_, v)| *v)?;
+            Some(f64::from(u8::from(next_start_value(var))))
+        }
+        "tune.next_list_threads" => Some(
+            next_start_number("LUCIAS_THIN_THREADS")
+                .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).clamp(2, 16) as u32))
+                .into(),
+        ),
         "tune.coalesce" => Some(f64::from(u8::from(coalesce().unwrap_or_else(|| {
             std::env::var_os("LUCIAS_THIN_COALESCE").is_some_and(|v| v == "1")
         })))),
@@ -155,6 +232,11 @@ pub(crate) fn set(id: &str, value: f64) -> Result<String, String> {
             PASS_MS.store(whole(1.0, 100.0), Relaxed);
             format!("Textures get {} ms a frame.", whole(1.0, 100.0))
         }
+        "tune.screen_wait" => {
+            persist("LUCIAS_SCREEN_WAIT_MS", &whole(50.0, 10_000.0).to_string());
+            SCREEN_WAIT_MS.store(whole(50.0, 10_000.0), Relaxed);
+            format!("Screen effects wait {} ms at most for their shaders.", whole(50.0, 10_000.0))
+        }
         "tune.compile" => {
             persist("LUCIAS_COMPILE_LOW_MOST", &whole(1.0, 8.0).to_string());
             COMPILE_LOW.store(whole(1.0, 8.0), Relaxed);
@@ -176,6 +258,20 @@ pub(crate) fn set(id: &str, value: f64) -> Result<String, String> {
             let said = crate::cores::set_submit_alone_live(value >= 0.5)?;
             persist("LUCIAS_SUBMIT_CORE_ALONE", if value >= 0.5 { "1" } else { "0" });
             said
+        }
+        "tune.exp_late_fence" => {
+            persist("LUCIAS_LATE_FENCE", if value >= 0.5 { "1" } else { "0" });
+            LATE_FENCE.store(if value >= 0.5 { 2 } else { 1 }, Relaxed);
+            format!("EXP late fence {}.", if value >= 0.5 { "on" } else { "off" })
+        }
+        "tune.next_list_threads" => {
+            persist("LUCIAS_THIN_THREADS", &whole(2.0, 16.0).to_string());
+            format!("{} list-translating threads from the next start.", whole(2.0, 16.0))
+        }
+        id if NEXT_START.iter().any(|(i, _)| *i == id) => {
+            let var = NEXT_START.iter().find(|(i, _)| *i == id).map_or("", |(_, v)| *v);
+            persist(var, if value >= 0.5 { "1" } else { "0" });
+            format!("{var} {} from the next start.", if value >= 0.5 { "on" } else { "off" })
         }
         "tune.coalesce" => {
             persist("LUCIAS_THIN_COALESCE", if value >= 0.5 { "1" } else { "0" });

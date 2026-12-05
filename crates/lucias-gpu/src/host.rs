@@ -7981,6 +7981,20 @@ pub(crate) fn late_signal(fence: crate::object::This, value: u64) -> bool {
     true
 }
 
+/// Whether `fence` reaches `value` once the flights already in the line have run: its signal
+/// stands in the line ([`late_signal`]). On the one host queue, work behind the wait then goes
+/// to the card behind that signal, in the order the wait asks for, and the thread that sends
+/// does not stand for the card to drain first. Experimental (F4 Tuning, `LUCIAS_LATE_FENCE=1`):
+/// ported from lobomfz/VIctory-xmem `9d72949` (Luniiya), not measured there. Never with two
+/// host queues: a queue of its own would not wait behind the other's signal.
+pub(crate) fn late_fence_met(fence: crate::object::This, value: u64) -> bool {
+    if !crate::live::late_fence() || two_queues::on() {
+        return false;
+    }
+    let line = line();
+    line.line.iter().any(|item| matches!(item, Late::Signal(f, v) if f.as_this() == fence && *v >= value))
+}
+
 /// A queue stands at `wait`, which memory does not meet now ([`late`]):
 /// whether it is met once the flights in the air have run. A flight's
 /// bottom-of-pipe write of a value that meets it says yes without a wait

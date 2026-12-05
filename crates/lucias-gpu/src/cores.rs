@@ -298,6 +298,11 @@ pub(crate) fn set_submit_alone_live(on: bool) -> Result<String, String> {
     use std::sync::atomic::Ordering::Release;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessAffinityMask, SetProcessDefaultCpuSets};
     ALONE_LIVE.store(true, Release);
+    if !on && !submit_alone_live() {
+        // Never put on by this switch: the process's sets are not ours to clear (the start may
+        // have placed the process, `LUCIAS_CACHE_CORES`).
+        return Ok("The submitting thread shares the cores.".into());
+    }
     if !on {
         // SAFETY: our own process; no list: the process's default sets are cleared.
         unsafe { SetProcessDefaultCpuSets(GetCurrentProcess(), std::ptr::null(), 0) };
