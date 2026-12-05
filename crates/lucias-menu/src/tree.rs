@@ -601,6 +601,12 @@ pub fn pages() -> Vec<Page> {
                 "Presents go through a queue of their own instead of waiting for the frame before to be sent. Was off because distant trees flickered now and then; watch trees.",
             ),
             Item::new(
+                "tune.next_window_kb",
+                "EXP (next start): Memory window size",
+                "Copies of the game's memory outside buffers are cut in windows of this size (KB). 4096 held ~4 GB of the card in a 2 h session, about half of it never read; 1024 or 256 may hold less.",
+                Kind::Number { min: 256.0, max: 4096.0, step: 768.0, decimals: 0, suffix: " KB" },
+            ),
+            Item::new(
                 "tune.next_list_threads",
                 "EXP (next start): List threads",
                 "Threads translating the game's command lists (now half the processor's threads, at most 16). Fewer leave cores to the game and its sound; more translate faster.",

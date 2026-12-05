@@ -191,6 +191,7 @@ pub(crate) fn get(id: &str) -> Option<f64> {
             let var = NEXT_START.iter().find(|(i, _)| *i == id).map(|(_, v)| *v)?;
             Some(f64::from(u8::from(next_start_value(var))))
         }
+        "tune.next_window_kb" => Some(f64::from(next_start_number("LUCIAS_WINDOW_KB").unwrap_or(4096))),
         "tune.next_list_threads" => Some(
             next_start_number("LUCIAS_THIN_THREADS")
                 .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).clamp(2, 16) as u32))
@@ -263,6 +264,12 @@ pub(crate) fn set(id: &str, value: f64) -> Result<String, String> {
             persist("LUCIAS_LATE_FENCE", if value >= 0.5 { "1" } else { "0" });
             LATE_FENCE.store(if value >= 0.5 { 2 } else { 1 }, Relaxed);
             format!("EXP late fence {}.", if value >= 0.5 { "on" } else { "off" })
+        }
+        "tune.next_window_kb" => {
+            // A power of two from 64 KiB to 4 MiB (`crate::shadow::window`).
+            let kb = whole(64.0, 4096.0).next_power_of_two().min(4096);
+            persist("LUCIAS_WINDOW_KB", &kb.to_string());
+            format!("Windows of title memory cut on a {kb} KiB grid from the next start.")
         }
         "tune.next_list_threads" => {
             persist("LUCIAS_THIN_THREADS", &whole(2.0, 16.0).to_string());

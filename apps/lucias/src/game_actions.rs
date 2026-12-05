@@ -156,6 +156,11 @@ static BROKEN: AtomicBool = AtomicBool::new(false);
 /// The wanted level last seen (-1: not yet), and whether the menu wants it read again.
 static WANTED: AtomicI32 = AtomicI32::new(-1);
 static SAMPLE: AtomicBool = AtomicBool::new(false);
+/// The wanted level last asked for a raise, and the update until which it is shown as asked.
+static WANTED_ASKED: AtomicI32 = AtomicI32::new(0);
+static WANTED_PENDING_UNTIL: AtomicU64 = AtomicU64::new(0);
+/// Updates a raise is shown as asked before the title's own level is shown again.
+const WANTED_PENDING_UPDATES: u64 = 600;
 static NEVER_WANTED: AtomicBool = AtomicBool::new(false);
 /// God mode as last asked, and the update it was last given to the title at: kept up (a ped made anew, after a
 /// death or a switch of character, is not invincible).
@@ -652,8 +657,22 @@ impl Game {
                 }
                 // SAFETY: forwarded from this function's contract.
                 let after = unsafe { self.wanted_level(ped) }.unwrap_or(-1);
-                WANTED.store(after, Ordering::Relaxed);
-                Ok(format!("wanted level {now} -> {level} asked, now {after}"))
+                // A raise is a crime event the title's police take in a moment later (the setter
+                // queues it, `sub_7FF6A6947480` in the 1.0.2.1 image): read at once it is still the
+                // old level. Shown read so, the menu said 0 and players asked again and again
+                // (2026-12-04). Shown as asked; the next looks ([`SAMPLE`]) read the title's.
+                // Test of 2026-12-05 outdoors: asked 2, read 0 at once and 2 fifteen seconds later.
+                // In a safehouse the title gives no wanted level at all, its own cheat neither.
+                let pending = level > now && after < level;
+                WANTED.store(if pending { level } else { after }, Ordering::Relaxed);
+                WANTED_ASKED.store(level, Ordering::Relaxed);
+                WANTED_PENDING_UNTIL.store(if pending { frame + WANTED_PENDING_UPDATES } else { 0 }, Ordering::Relaxed);
+                SAMPLE.store(true, Ordering::Relaxed);
+                if pending {
+                    Ok(format!("wanted level {now} -> {level} asked; the title applies it in a moment (not inside a safehouse)"))
+                } else {
+                    Ok(format!("wanted level {now} -> {level} asked, now {after}"))
+                }
             }
             Request::Time { hour, minute, second } => {
                 if !valid_time(hour, minute, second) {
@@ -1043,7 +1062,13 @@ impl Game {
         {
             // SAFETY: forwarded from this function's contract.
             let level = unsafe { self.wanted_level(ped) }.unwrap_or(-1);
-            WANTED.store(level, Ordering::Relaxed);
+            // A raise asked a moment ago is shown as asked until the title has taken it, or for
+            // [`WANTED_PENDING_UPDATES`] at most (it may refuse it: a safehouse).
+            let asked = WANTED_ASKED.load(Ordering::Relaxed);
+            let pending = asked > level && frame < WANTED_PENDING_UNTIL.load(Ordering::Relaxed);
+            if !pending {
+                WANTED.store(level, Ordering::Relaxed);
+            }
             if never && level > 0 {
                 // SAFETY: forwarded from this function's contract.
                 if let Err(why) = unsafe { self.perform(&Request::Wanted(0), frame) } {
