@@ -557,7 +557,7 @@ pub fn pages() -> Vec<Page> {
             Item::new(
                 "tune.audio",
                 "Audio decoder priority",
-                "0 normal, 1 above normal (default), 2 highest, 3 time critical. Higher: sound stays smooth while the processor is busy.",
+                "0 normal, 1 above normal, 2 highest (default), 3 time critical. Higher: sound stays smooth while the processor is busy.",
                 Kind::Number { min: 0.0, max: 3.0, step: 1.0, decimals: 0, suffix: "" },
             ),
             toggle(
@@ -599,6 +599,12 @@ pub fn pages() -> Vec<Page> {
                 "tune.next_present_queue",
                 "EXP (next start): Present queue",
                 "Presents go through a queue of their own instead of waiting for the frame before to be sent. Was off because distant trees flickered now and then; watch trees.",
+            ),
+            Item::new(
+                "tune.next_frames_ahead",
+                "EXP (next start): Frames ahead",
+                "How many frames the game may run ahead of what is sent to the card (start: 1). 2: steadier frame times, one frame more latency; 0: least latency.",
+                Kind::Number { min: 0.0, max: 3.0, step: 1.0, decimals: 0, suffix: "" },
             ),
             Item::new(
                 "tune.next_window_kb",

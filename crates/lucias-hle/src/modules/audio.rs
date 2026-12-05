@@ -907,7 +907,9 @@ fn voice_log(xma: &Xma) {
 
 /// Starts the decoding thread on the first enabled voice, and has it fill
 /// rings now: a voice just enabled or read from. The thread runs at
-/// `LUCIAS_XMA_PRIORITY=<-2..2>` (not given: above normal). The GPU's
+/// `LUCIAS_XMA_PRIORITY=<-2..2, 15>` (not given: highest, 2; it was above normal, 1: a
+/// Ryzen 9 5900X / RTX 3070 run with the voices' rings logged had 13 % of looks at a voice
+/// find its ring empty at 1 and 6 % at 2, 21.1 against 21.5 fps, 2026-12-05). The GPU's
 /// helper and submission threads run above normal too
 /// (`LUCIAS_HELPER_PRIORITY=1`), and on a CPU of 8 cores their ten-odd
 /// threads starved the decoder: a voice's output ring ran dry under a
@@ -919,7 +921,7 @@ fn voice_log(xma: &Xma) {
 /// (2026-12-05) with the processor 93 % busy: the decoder runs at the level of a dozen
 /// threads of ours (list translators, helpers), and a voice's ring may run dry, as #1970 saw.
 static PRIORITY_WANT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(i32::MIN);
-static PRIORITY_NOW: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
+static PRIORITY_NOW: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(2);
 
 /// The menu's value for a priority: 0 normal, 1 above normal, 2 highest, 3 time critical.
 fn menu_of(priority: i32) -> f32 {
@@ -940,7 +942,7 @@ fn wake_decoder() {
             let priority = std::env::var("LUCIAS_XMA_PRIORITY")
                 .ok()
                 .and_then(|v| v.trim().parse::<i32>().ok())
-                .map_or(1, |p| if p >= 15 { 15 } else { p.clamp(-2, 2) });
+                .map_or(2, |p| if p >= 15 { 15 } else { p.clamp(-2, 2) });
             tracing::info!(priority, "XMA decoder: thread (LUCIAS_XMA_PRIORITY)");
             PRIORITY_NOW.store(priority, std::sync::atomic::Ordering::Relaxed);
             lucias_menu::knobs::AUDIO_PRIORITY.provide(
