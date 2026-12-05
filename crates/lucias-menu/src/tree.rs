@@ -25,8 +25,8 @@ const DISPLAY: usize = 11;
 const MENU: usize = 12;
 const WARDROBE: usize = 13;
 
-/// The Lua mods' page, when the mods run (`crate::mods`): the first page
-/// after Lucias's own, and the mods' pages follow it.
+// (The Lua mods' page, when the mods run, was the first page after Lucias's
+// own, and the mods' pages followed it: `crate::mods` is not in this tree.)
 
 /// Frame-rate caps offered: the title's own pace, frames a second, none.
 const CAPS: [&str; 8] = ["Game", "30", "40", "60", "90", "120", "144", "None"];
@@ -470,7 +470,7 @@ pub fn pages() -> Vec<Page> {
             page(
                 "go.display",
                 "Display",
-                "Sharpening and the FPS panel.",
+                "The FPS panel and Steady 30.",
                 DISPLAY,
             ),
             page("go.menu", "Menu", "The menu's size.", MENU),
@@ -497,6 +497,11 @@ pub fn pages() -> Vec<Page> {
                 "FPS panel",
                 "The frame-rate and memory panel in the corner (F3 too).",
             ),
+            toggle(
+                "display.steady_30",
+                "Steady 30 (frame gen)",
+                "A frame every 33 ms: the game renders 15 a second and frame generation (2x) makes the rest. The time left over loads textures sooner. Off: as before.",
+            ),
         ],
     };
     pages[MENU] = Page {
@@ -519,12 +524,13 @@ pub fn pages() -> Vec<Page> {
 
 
 /// Why a runtime feature is missing.
+const NO_STEADY: &str = "Not available: the renderer of this run does not offer it.";
 const NO_PANEL: &str =
     "Not in this build: the FPS panel is part of diagnostics builds (--features diagnostics).";
 const NO_RECORD: &str =
     "Not available: frame recording needs a diagnostics build and LUCIAS_CAPTURE set to a folder.";
 const NO_CLOCK: &str = "Not available: the title's clock is not the runtime's in this run (LUCIAS_MENU=0, or no title loaded).";
-const NO_SHARPNESS: &str = "Not available: the title's upscale is not DLSS in this run (LUCIAS_UPSCALE=dlss and a build with the dlss feature).";
+const NO_SHARPNESS: &str = "Not available: DLSS sharpening cannot be changed in this build (nothing reads LUCIAS_DLSS_SHARPNESS).";
 const NO_CAP: &str = "Not available: nothing is presented by this runtime yet.";
 const NO_SHOT: &str = "Not in this build: screenshots are read back by the diagnostics builds' frame capture (--features diagnostics).";
 
@@ -578,6 +584,7 @@ impl Backend for Lucias {
                 Value::Number((v.clamp(0.0, 1.0) * 100.0).round() / 100.0)
             }
             "display.panel" => Value::Bool(knobs::PANEL.get().unwrap_or(false)),
+            "display.steady_30" => Value::Bool(knobs::STEADY_30.get().unwrap_or(false)),
             "misc.record" => Value::Bool(knobs::RECORD.get().unwrap_or(false)),
             "misc.fps_cap" => Value::Index(cap_index(knobs::FPS_CAP.get().unwrap_or(Cap::Title))),
             "menu.scale" => Value::Number(f64::from(knobs::MENU_SCALE.get())),
@@ -596,6 +603,7 @@ impl Backend for Lucias {
                 knobs::SHARPNESS.set((v as f32).clamp(0.0, 1.0))?
             }
             ("display.panel", Value::Bool(on)) => knobs::PANEL.set(on)?,
+            ("display.steady_30", Value::Bool(on)) => knobs::STEADY_30.set(on)?,
             ("misc.record", Value::Bool(on)) => {
                 knobs::RECORD.set(on)?;
                 return Ok(Some(
@@ -648,8 +656,9 @@ impl Backend for Lucias {
             "misc.screenshot" if !knobs::screenshots_there() => Err(NO_SHOT.into()),
             "display.panel" if !knobs::PANEL.there() => Err(NO_PANEL.into()),
             "misc.record" if !knobs::RECORD.there() => Err(NO_RECORD.into()),
+            "display.steady_30" if !knobs::STEADY_30.there() => Err(NO_STEADY.into()),
             "display.sharpen" | "misc.fps_cap" | "misc.screenshot" | "display.panel"
-            | "misc.record" => Ok(()),
+            | "misc.record" | "display.steady_30" => Ok(()),
             "world.speed" | "world.slow_motion"
                 if !knobs::clock::HOOKED.load(Ordering::Relaxed) =>
             {

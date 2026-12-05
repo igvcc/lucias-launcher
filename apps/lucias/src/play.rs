@@ -2279,7 +2279,7 @@ fn memory_warning(ram: u64, files: &[String]) -> Option<String> {
     ))
 }
 
-/// The file that says this lucias.exe (its bytes) had its first start, where
+/// The file that says this build's shader translator had its first start, where
 /// every shader was made before the game ran: `%LOCALAPPDATA%\lucias\warmed\<hash>`.
 /// `None`: the exe could not be read.
 fn warmup_mark(home: &Path, program: &Path) -> Option<PathBuf> {
@@ -2291,10 +2291,21 @@ fn relaunched() -> bool {
     std::env::var_os("LUCIAS_MENU_PLAY").is_some() || std::env::var_os("LUCIAS_RELAUNCHED_FROM").is_some()
 }
 
-/// The warmed mark for this exe's bytes, there or not.
+/// The warmed mark for this build's shader translator, there or not.
+///
+/// It was named by the exe's bytes: every rebuild of lucias.exe, even one that changed
+/// nothing of the translation, asked for the whole warm-up again (67,254 pipelines, about
+/// 15 minutes on a Ryzen 9 5900X, 2026-12-04), and a player who pressed Play now instead
+/// made ~500 of them in play, with the passes over the screen waiting 0.5-3 s for theirs.
+/// What the warm-up makes is kept by the translator's identity (the shader cache and the
+/// pipeline library are cleared by it, `clear_stale_shaders`, `made_by_another_build`), so
+/// the mark goes by it too. Without one (not Windows) it goes by the exe's bytes, as before.
 fn mark_path(home: &Path, program: &Path) -> Option<PathBuf> {
-    let bytes = std::fs::read(program).ok()?;
-    let hash = blake3::hash(&bytes).to_hex();
+    let hash = match lucias_hle::modules::d3d12x::shader_translator_id() {
+        Some(id) => blake3::hash(format!("translator {id}").as_bytes()),
+        None => blake3::hash(&std::fs::read(program).ok()?),
+    }
+    .to_hex();
     Some(home.join("warmed").join(&hash.as_str()[..16]))
 }
 

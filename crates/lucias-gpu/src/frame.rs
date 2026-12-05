@@ -78,6 +78,51 @@ struct Clock {
 static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);
 static FRAME: AtomicU64 = AtomicU64::new(0);
 
+/// What the title's frame waits slept before their tick, averaged over the last frames
+/// (microseconds): time the frame had left over ([`spare`]).
+static SPARE_US: AtomicU64 = AtomicU64::new(0);
+
+fn note_spare(slept: Duration) {
+    let us = (slept.as_micros() as u64).min(1_000_000);
+    let old = SPARE_US.load(Ordering::Relaxed);
+    // An eighth of each new frame: a few frames' worth, so one long frame does not take it away.
+    SPARE_US.store(old - old / 8 + us / 8, Ordering::Relaxed);
+}
+
+/// Time the frames have had left over lately: the clock's tick came later than the frame was
+/// ready (a frame-rate cap with room under it, as Steady 30's). Zero at an uncapped rate.
+/// Texture passes take it as time of their own (`crate::draw`).
+pub(crate) fn spare() -> Duration {
+    Duration::from_micros(SPARE_US.load(Ordering::Relaxed))
+}
+
+/// The interval the title last asked for, in microseconds (0: not yet).
+static TITLE_US: AtomicU64 = AtomicU64::new(0);
+
+/// The clock's interval now (`None` before its first tick).
+pub(crate) fn interval_now() -> Option<Duration> {
+    clock().as_ref().map(|c| c.interval)
+}
+
+/// The interval the title asked for itself (33.3 ms in the world), or a
+/// sixtieth of a second before it asked.
+pub(crate) fn title_interval() -> Duration {
+    match TITLE_US.load(Ordering::Relaxed) {
+        0 => SIXTIETH,
+        us => Duration::from_micros(us),
+    }
+}
+
+/// Ticks at `interval` from now on (the F4 menu's frame-rate cap): as a new
+/// interval from the title does, from the last tick handed out. The title's
+/// own limiter is patched at the start to the start's interval, so a cap can
+/// slow the game below that but not make it faster.
+pub(crate) fn set_interval_live(interval: Duration) {
+    let first = LAST.iter().map(|t| t.load(Ordering::Relaxed)).max().unwrap_or(0);
+    tracing::info!(?interval, "frame interval changed from the F4 menu");
+    *clock() = Some(Clock { start: Instant::now(), interval, first });
+}
+
 fn clock() -> std::sync::MutexGuard<'static, Option<Clock>> {
     CLOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -185,6 +230,7 @@ pub(crate) extern "system" fn set_interval(
         0 => SIXTIETH,
         us => Duration::from_micros(u64::from(us)),
     };
+    TITLE_US.store(asked_by_title.as_micros() as u64, Ordering::Relaxed);
     // LUCIAS_FRAME_INTERVAL_MS first, then LUCIAS_FRAME_INTERVAL_US.
     // The loader patches the title's own rate to the same interval, so its
     // limiter does not keep a 33.3 ms tick under a 1 ms clock.
@@ -307,6 +353,9 @@ pub(crate) extern "system" fn wait(
         add(C::PaceUs, wait.min(limit).as_micros() as u64);
     }
     pace::waited(kind, timeout_ms, flags, hr, wait.min(limit));
+    if origin && hr == S_OK {
+        note_spare(wait);
+    }
     // A frame begun on a time-out takes no tick: its flip still does.
     if origin && (hr == S_OK || flags & TOKEN_ON_TIMEOUT != 0) {
         // Tokens count frames (consecutive), not ticks.

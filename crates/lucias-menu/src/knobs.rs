@@ -206,6 +206,9 @@ pub static PANEL: Owned<bool> = Owned::new();
 /// The frame recorder (diagnostics builds with `LUCIAS_CAPTURE`): every
 /// presented frame saved while on.
 pub static RECORD: Owned<bool> = Owned::new();
+/// Steady 30: the title's frames held to 15 a second and frame generation at 2x, a frame
+/// shown every 33 ms (the renderer's frame clock and frame generation; switched live).
+pub static STEADY_30: Owned<bool> = Owned::new();
 /// The frame-rate cap: the renderer's own, which its F1 menu changes too.
 pub static FPS_CAP: Owned<Cap> = Owned::new();
 /// DLSS's sharpness, 0 to 1 (`LUCIAS_DLSS_SHARPNESS`): there when the

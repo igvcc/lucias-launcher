@@ -58,6 +58,10 @@ const MOST: u64 = 6 << 30;
 const TRUSTED_AFTER: u64 = 4;
 /// How often the process's memory is looked at (milliseconds).
 const SAMPLE_MS: u64 = 250;
+/// Under the soft floor of free memory: the most compiles at once when the ones measured are
+/// small ([`State::try_start`]), and the least a compile is counted as taking there.
+const SOFT_MOST: usize = 4;
+const SOFT_LEAST: u64 = 32 * MB;
 /// The log line comes this often while compiles run or have started.
 const LINE_MS: u64 = 5_000;
 /// How long a pipeline worker waits to be let start before the compile is
@@ -96,6 +100,12 @@ impl Estimator {
         self.samples += 1;
         self.mean = if self.samples == 1 { b } else { self.mean * 0.8 + b * 0.2 };
         self.peak = (self.peak * 0.95).max(b);
+    }
+
+    /// Bytes a compile was seen to take at most lately, once enough were measured: the
+    /// soft floor is weighed against it ([`State::try_start`]). `None` until then.
+    pub(crate) fn measured_small(&self) -> Option<u64> {
+        (self.samples >= TRUSTED_AFTER).then_some(self.peak as u64)
     }
 
     /// Bytes one compile is expected to take.
@@ -168,6 +178,23 @@ impl State {
         // time, never refused for that alone.
         if verdict == Verdict::Throttle && self.running.is_empty() {
             verdict = Verdict::Allow;
+        }
+        // ...unless the compiles measured take little next to what is free: up
+        // to SOFT_MOST at once while that many of the biggest lately (twice
+        // over) fit in the free memory. Why (RTX 3070, 16 GB, 2026-12-04): with
+        // 250-500 MB free all game long, 270 of 495 compiles in play waited
+        // 82 s in all to start one at a time, and the passes over the screen
+        // waiting for theirs stood the game 0.5-3 s; the compiles measured
+        // took 0 MB on average and 44 MB at most. The commit floor, the hard
+        // one, is asked as before (`admit`).
+        if verdict == Verdict::Throttle
+            && self.running.len() < SOFT_MOST
+            && let (Some(small), Some(f)) = (self.estimator.measured_small(), figures)
+        {
+            let each = small.max(SOFT_LEAST).saturating_mul(2);
+            if f.free_physical >= each.saturating_mul(self.running.len() as u64 + 1) {
+                verdict = Verdict::Allow;
+            }
         }
         let id = self.next_id;
         if verdict == Verdict::Allow {
@@ -493,6 +520,23 @@ mod tests {
         let second = start(&mut low, "b", short, 0);
         assert_eq!(second, Verdict::Throttle);
         assert!(!second.refuses());
+        // Short of free memory, but the compiles measured are small: up to
+        // SOFT_MOST run while twice the biggest of them fits that many times.
+        let mut small = State::default();
+        for _ in 0..TRUSTED_AFTER {
+            small.estimator.record(40 * MB);
+        }
+        for name in ["a", "b", "c", "d"] {
+            assert_eq!(start(&mut small, name, short, 0), Verdict::Allow, "{name}");
+        }
+        assert_eq!(start(&mut small, "e", short, 0), Verdict::Throttle, "at most SOFT_MOST");
+        // Dear ones (200 MB, 400 MB counted) under half a GB free: one at a time.
+        let mut dear_low = State::default();
+        for _ in 0..TRUSTED_AFTER {
+            dear_low.estimator.record(200 * MB);
+        }
+        assert_eq!(start(&mut dear_low, "a", short, 0), Verdict::Allow);
+        assert_eq!(start(&mut dear_low, "b", short, 0), Verdict::Throttle);
         // Out of commit it is refused.
         assert!(start(&mut State::default(), "c", figures(40 * GB, GB), 0).refuses());
         // With nothing running and room over the floor, one goes ahead

@@ -370,6 +370,7 @@ impl Canvas<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn rounded_border(&mut self, x: u32, y: u32, w: u32, h: u32, r: f32, col: Colour, top_col: Colour) {
         if w < 2 || h < 2 {
             return;

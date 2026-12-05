@@ -4454,7 +4454,7 @@ impl State {
             && PASS_FRAME.load(Ordering::Relaxed) == frame
         {
             let catching = catchup && (room || catchup_full) && !pressured;
-            let max_cap = texspk_cap_ms(cap, vram_budget, room || catching, pressured, catching);
+            let max_cap = texspk_cap_ms(cap, vram_budget, room || catching, pressured, catching, spare_ms());
             if PASS_FRAME_NANOS.load(Ordering::Relaxed) >= max_cap.saturating_mul(1_000_000) {
                 before(1, || {
                     host.texture_views_remade();
@@ -4668,7 +4668,7 @@ impl State {
                 }
                 // (Past the line only with `LUCIAS_TEXTURE_CATCHUP_FULL=1`: the
                 // catch-up's cap then, not the plain one.)
-                let cap = texspk_cap_ms(cap, vram_budget, room || catchup_active, pressured, catchup_active);
+                let cap = texspk_cap_ms(cap, vram_budget, room || catchup_active, pressured, catchup_active, spare_ms());
                 pass_span_left(span, cap, PASS_FRAME_NANOS.load(Ordering::Relaxed))
             }
             _ => span,
@@ -8805,6 +8805,7 @@ fn texspk_cap_ms(
     room: bool,
     pressured: bool,
     catchup_active: bool,
+    spare_ms: u64,
 ) -> u64 {
     const GIB: u64 = 1 << 30;
     if !room || pressured {
@@ -8817,7 +8818,15 @@ fn texspk_cap_ms(
     } else {
         base_cap_ms
     };
-    scaled.min(1000)
+    // Three quarters of the time the frames had left over under a frame-rate cap (Steady 30:
+    // 15 rendered a second, ~10-20 ms a frame to spare on an RTX 3070 at ~50 ms of work):
+    // textures come in sooner, and the frame still makes its tick.
+    scaled.saturating_add(spare_ms * 3 / 4).min(1000)
+}
+
+/// [`crate::frame::spare`] in whole milliseconds.
+fn spare_ms() -> u64 {
+    crate::frame::spare().as_millis() as u64
 }
 
 /// Preserve the existing per-axis clamp and check the grid before submitting it.
@@ -9005,16 +9014,20 @@ mod tests {
         use super::texspk_cap_ms;
         const GIB: u64 = 1 << 30;
         // 12 GiB baseline keeps 8 ms when calm and scales to 24 ms on catchup.
-        assert_eq!(texspk_cap_ms(8, Some(12 * GIB), true, false, false), 8);
-        assert_eq!(texspk_cap_ms(8, Some(12 * GIB), true, false, true), 24);
+        assert_eq!(texspk_cap_ms(8, Some(12 * GIB), true, false, false, 0), 8);
+        assert_eq!(texspk_cap_ms(8, Some(12 * GIB), true, false, true, 0), 24);
         // >12 GiB (e.g. 16 GiB RTX 5080) with room doubles calm cap to 16 ms, 24 ms on catchup.
-        assert_eq!(texspk_cap_ms(8, Some(16 * GIB), true, false, false), 16);
-        assert_eq!(texspk_cap_ms(8, Some(16 * GIB), true, false, true), 24);
+        assert_eq!(texspk_cap_ms(8, Some(16 * GIB), true, false, false, 0), 16);
+        assert_eq!(texspk_cap_ms(8, Some(16 * GIB), true, false, true, 0), 24);
         // Full card or host-RAM pressure never expands the cap.
-        assert_eq!(texspk_cap_ms(8, Some(16 * GIB), false, false, true), 8);
-        assert_eq!(texspk_cap_ms(8, Some(16 * GIB), true, true, true), 8);
+        assert_eq!(texspk_cap_ms(8, Some(16 * GIB), false, false, true, 0), 8);
+        assert_eq!(texspk_cap_ms(8, Some(16 * GIB), true, true, true, 0), 8);
         // Clamped at 1000 ms.
-        assert_eq!(texspk_cap_ms(600, Some(16 * GIB), true, false, true), 1000);
+        assert_eq!(texspk_cap_ms(600, Some(16 * GIB), true, false, true, 0), 1000);
+        // Time to spare under a cap: three quarters of it on top, not when full or pressured.
+        assert_eq!(texspk_cap_ms(8, Some(8 * GIB), true, false, false, 16), 20);
+        assert_eq!(texspk_cap_ms(8, Some(8 * GIB), false, false, false, 16), 8);
+        assert_eq!(texspk_cap_ms(8, Some(8 * GIB), true, true, false, 16), 8);
     }
 
     #[test]

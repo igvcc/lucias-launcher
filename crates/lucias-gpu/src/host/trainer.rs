@@ -19,7 +19,7 @@
 //! the title's picture.
 //!
 //! Also here: what this renderer lends the menu ([`provide`]): its
-//! frame-rate cap (`crate::frame`), DLSS's sharpness, the panel's switch,
+//! frame-rate cap (`crate::frame`), the panel's switch,
 //! the frame recorder's `rec` file and screenshots (`crate::capture`).
 
 use std::time::Instant;
@@ -575,79 +575,68 @@ impl Overlay {
     }
 }
 
-/// Sets or (empty) unsets a variable this build reads at each use.
-fn set_env(var: &str, value: &str) {
-    // SAFETY: as the F1 menu does (`super::menu`): the variables changed
-    // here are read by this build with std::env::var at each use; Windows'
-    // environment block is locked by the process heap's routines, and std
-    // holds its own lock.
-    unsafe {
-        if value.is_empty() {
-            std::env::remove_var(var);
-        } else {
-            std::env::set_var(var, value);
-        }
-    }
-}
-
-/// What `LUCIAS_FPS_CAP` says, read as `crate::frame` reads it.
-fn cap_of(value: Option<&str>) -> Cap {
-    match value.map(str::trim).and_then(|v| v.parse::<u32>().ok()) {
-        None => Cap::Title,
-        Some(0) => Cap::Unlimited,
-        Some(n) => Cap::Fps(n),
-    }
-}
-
-/// The value of `LUCIAS_FPS_CAP` for `cap` (empty: unset).
-fn cap_text(cap: Cap) -> String {
-    match cap {
-        Cap::Title => String::new(),
-        Cap::Unlimited => "0".to_owned(),
-        Cap::Fps(n) => n.to_string(),
-    }
-}
-
+/// The frame-rate cap is the frame clock's interval (`crate::frame`), the one
+/// `--fps` and the F1 menu's FRAME RATE CAP set at the start. `LUCIAS_FPS_CAP`,
+/// which this menu used to write, is read by nothing: the item did nothing.
 fn cap() -> Cap {
-    cap_of(std::env::var("LUCIAS_FPS_CAP").ok().as_deref())
+    let Some(interval) = crate::frame::interval_now() else {
+        return Cap::Title;
+    };
+    let us = interval.as_micros() as u64;
+    if us <= 1_000 {
+        Cap::Unlimited
+    } else if interval == crate::frame::title_interval() {
+        Cap::Title
+    } else {
+        Cap::Fps(((1_000_000 + us / 2) / us) as u32)
+    }
 }
 
-/// The frame-rate cap is the frame clock's (`crate::frame`), changed as the
-/// F1 menu changes it: the variable, then the clock.
+/// The interval for `cap`: the title's own, 1 ms (as `--fps 1000`), or
+/// a whole number of microseconds a frame.
+fn cap_interval(cap: Cap) -> std::time::Duration {
+    match cap {
+        Cap::Title => crate::frame::title_interval(),
+        Cap::Unlimited => std::time::Duration::from_micros(1_000),
+        Cap::Fps(n) => std::time::Duration::from_micros((1_000_000 / u64::from(n.clamp(1, 1_000))).max(1_000)),
+    }
+}
+
 fn set_cap(cap: Cap) -> Result<(), String> {
-    let value = cap_text(cap);
-    set_env("LUCIAS_FPS_CAP", &value);
-    let _ = &value;
+    crate::frame::set_interval_live(cap_interval(cap));
     Ok(())
 }
 
-/// Whether the title's upscale is DLSS in this run, as far as the build and
-/// the settings say (an SDK that did not start leaves a stretch).
-fn dlss_asked() -> bool {
-    std::env::var_os("LUCIAS_UPSCALE").is_some_and(|v| v == "dlss")
+/// Steady 30's frame interval: 15 rendered frames a second, 30 shown with frame generation 2x.
+const STEADY_INTERVAL: std::time::Duration = std::time::Duration::from_micros(66_667);
+
+/// While Steady 30 is on: the frame interval and the frame generation asked before it.
+static STEADY: std::sync::Mutex<Option<(std::time::Duration, u32)>> = std::sync::Mutex::new(None);
+
+fn steady() -> bool {
+    STEADY.lock().unwrap_or_else(|e| e.into_inner()).is_some()
 }
 
-fn sharpness_of(value: Option<&str>) -> f32 {
-    value
-        .and_then(|v| v.trim().parse::<f32>().ok())
-        .filter(|v| v.is_finite())
-        .map_or(0.0, |v| v.clamp(0.0, 1.0))
-}
-
-/// `LUCIAS_DLSS_SHARPNESS` for `v`: two decimals at most, as the F1 menu
-/// writes its values (`0.5`, `1`).
-fn sharpness_text(v: f32) -> String {
-    let text = format!("{:.2}", v.clamp(0.0, 1.0));
-    text.trim_end_matches('0').trim_end_matches('.').to_owned()
-}
-
-/// DLSS's sharpness is the variable `crate::dlss` reads at every upscale.
-fn sharpness() -> f32 {
-    sharpness_of(std::env::var("LUCIAS_DLSS_SHARPNESS").ok().as_deref())
-}
-
-fn set_sharpness(v: f32) -> Result<(), String> {
-    set_env("LUCIAS_DLSS_SHARPNESS", &sharpness_text(v));
+/// Steady 30 on: the frame clock to 15 a second and frame generation to 2x, what was before kept;
+/// off: those put back. Frame generation must have been set up at the start (it is planned then).
+fn set_steady(on: bool) -> Result<(), String> {
+    let mut steady = STEADY.lock().unwrap_or_else(|e| e.into_inner());
+    if on {
+        if steady.is_some() {
+            return Ok(());
+        }
+        if !crate::streamline::framegen_live() {
+            return Err("Not available: frame generation was not set up at this start (F1: frame generation on, then restart).".into());
+        }
+        let interval = crate::frame::interval_now().unwrap_or_else(crate::frame::title_interval);
+        *steady = Some((interval, crate::streamline::framegen_wanted_now()));
+        crate::frame::set_interval_live(STEADY_INTERVAL);
+        crate::streamline::set_framegen(2);
+    } else if let Some((interval, fg)) = steady.take() {
+        crate::frame::set_interval_live(interval);
+        crate::streamline::set_framegen(fg);
+    }
+    tracing::info!(on, "Steady 30 (F4 menu): 15 rendered frames a second and frame generation 2x");
     Ok(())
 }
 
@@ -688,6 +677,10 @@ fn provide() {
                 Ok(())
             },
         );
+        knobs::FPS_CAP.provide(cap, set_cap);
+        knobs::STEADY_30.provide(steady, set_steady);
+        #[cfg(feature = "diagnostics")]
+        knobs::RECORD.provide(recording, set_recording);
         knobs::provide_keyboard_elsewhere(|| crate::SETTINGS_MENU_OPEN.load(Relaxed));
     });
 }

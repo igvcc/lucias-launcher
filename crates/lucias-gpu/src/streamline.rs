@@ -3444,6 +3444,11 @@ const FG_DISABLED: u64 = u64::MAX;
 const FG_AWAITING_SAMPLE: u64 = u64::MAX - 1;
 static FG_PER: AtomicU64 = AtomicU64::new(FG_DISABLED);
 
+/// What is asked of frame generation now (0 off, 2..6), for a caller that puts it back later.
+pub(crate) fn framegen_wanted_now() -> u32 {
+    framegen_wanted()
+}
+
 fn framegen_wanted() -> u32 {
     match FG_WANTED.load(Relaxed) {
         u32::MAX => framegen_times(),
@@ -3605,8 +3610,15 @@ pub(crate) fn present_ends(presenting: Option<Presenting>) {
                     "DLSS Frame Generation status changed (0 ok, 1 output too small, 2 Reflex not seen, 4 HDR format, 8 constants invalid, 16 back buffer index not asked)"
                 );
             }
-            let before = Stuck { count: FG_STUCK.load(Relaxed), tries: FG_TRIES.load(Relaxed) };
-            let (after, rearm) = stuck_step(before, calls.framegen_times, state.num_frames_actually_presented, rearm_after());
+            let mut before = Stuck { count: FG_STUCK.load(Relaxed), tries: FG_TRIES.load(Relaxed) };
+            // Its switches spent, it was left to come back by itself: after a stall that took
+            // 18-40 s (RTX 3070, 2026-12-04, nine switches in two stretches). Another round of
+            // switches is let go every [`REARM_ROUND_S`] seconds while it still shows one frame.
+            if before.tries >= REARM_TRIES && rearm_round_due() {
+                before.tries = 0;
+            }
+            let (after, rearm) =
+                stuck_step(before, calls.framegen_times, state.num_frames_actually_presented, rearm_presents());
             FG_STUCK.store(after.count, Relaxed);
             FG_TRIES.store(after.tries, Relaxed);
             if after.tries == REARM_TRIES && before.tries < REARM_TRIES {
@@ -3624,9 +3636,10 @@ pub(crate) fn present_ends(presenting: Option<Presenting>) {
                 calls.framegen_times = 0;
                 FG_PER.store(1, Relaxed);
                 let rearms = FG_REARMS.fetch_add(1, Relaxed) + 1;
+                *LAST_REARM.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
                 tracing::warn!(
                     frame,
-                    presents = rearm_after(),
+                    presents = rearm_presents(),
                     rearms,
                     code,
                     "DLSS Frame Generation showed one frame a present that long with more asked (status 0): switched off to be asked on again"
@@ -3658,6 +3671,35 @@ const REARM_TRIES: u32 = 3;
 struct Stuck {
     count: u32,
     tries: u32,
+}
+
+/// When frame generation was last switched off and on again for showing one frame a present.
+static LAST_REARM: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// Seconds after the last switch before another round of [`REARM_TRIES`] is let go.
+const REARM_ROUND_S: u64 = 15;
+
+fn rearm_round_due() -> bool {
+    LAST_REARM.lock().unwrap_or_else(|e| e.into_inner()).is_none_or(|at| at.elapsed().as_secs() >= REARM_ROUND_S)
+}
+
+/// The presents in a row with one frame shown that switch frame generation off and on again:
+/// `LUCIAS_FRAMEGEN_REARM` if set, else about a second and a half at the frame rate now (10 to
+/// 90). Ninety presents were five seconds at the 18 frames a second the title renders on an
+/// RTX 3070 (2026-12-04): each stall over 100 ms, after which Streamline shows one frame a
+/// present until switched, cost five seconds of half the frames a switch.
+fn rearm_presents() -> u32 {
+    if std::env::var_os("LUCIAS_FRAMEGEN_REARM").is_some() {
+        return rearm_after();
+    }
+    rearm_presents_at(crate::host::METER_FPS_TENTHS.load(Relaxed))
+}
+
+/// [`rearm_presents`] for a frame rate in tenths (0: not measured yet: the old 90).
+fn rearm_presents_at(fps_tenths: u32) -> u32 {
+    if fps_tenths == 0 {
+        return 90;
+    }
+    (fps_tenths * 3 / 20).clamp(10, 90)
 }
 
 /// `LUCIAS_FRAMEGEN_REARM=<presents>`: how many presents in a row with one frame shown while
@@ -4497,7 +4539,16 @@ mod failing_tests {
 
 #[cfg(test)]
 mod rearm_tests {
-    use super::{REARM_TRIES, Stuck, stuck_step};
+    use super::{REARM_TRIES, Stuck, rearm_presents_at, stuck_step};
+
+    #[test]
+    fn switches_frame_generation_again_after_about_a_second_and_a_half() {
+        assert_eq!(rearm_presents_at(0), 90, "no frame rate yet");
+        assert_eq!(rearm_presents_at(180), 27, "18 fps");
+        assert_eq!(rearm_presents_at(600), 90, "60 fps");
+        assert_eq!(rearm_presents_at(1200), 90, "capped");
+        assert_eq!(rearm_presents_at(30), 10, "at least ten");
+    }
 
     const FRESH: Stuck = Stuck { count: 0, tries: 0 };
 

@@ -15,6 +15,15 @@ pub const NOT_YET: &str = "Not available: game actions hook is not active (LUCIA
 
 pub struct NotYet;
 
+/// For an item the game actions do not do (yet) while they run: the old answer,
+/// [`NOT_YET`], told the player to turn on a hook that was on.
+pub const NOT_DONE: &str = "Not available yet: this build has no way to do it in the game.";
+
+/// [`NOT_YET`] while the game actions are off, else [`NOT_DONE`].
+fn not_done() -> String {
+    if knobs::game().is_some() { NOT_DONE.into() } else { NOT_YET.into() }
+}
+
 impl GameActions for NotYet {
     fn available(&self, _: Id) -> Result<(), String> {
         Err(NOT_YET.into())
@@ -63,7 +72,7 @@ impl GameActions for Player {
                     "No Vice City position: set LUCIAS_VICE_CITY=x,y,z.".into()
                 })
             }
-            _ => NotYet.available(id),
+            _ => Err(not_done()),
         }
     }
 
@@ -99,7 +108,10 @@ impl GameActions for Player {
                 let to = (hook.place)("vice").ok_or("No Vice City position.")?;
                 (hook.teleport)(to, HOLD_MS * 2).map(Some)
             }
-            _ => NotYet.apply(id, value),
+            _ => {
+                let _ = value;
+                Err(not_done())
+            }
         }
     }
 }

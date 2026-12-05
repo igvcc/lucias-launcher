@@ -1257,6 +1257,30 @@ pub extern "system" fn SetThreadGroupAffinity(
     unsafe { host_set(thread, &asked, previous) }
 }
 
+/// The title's performance counter, through the F4 menu's game clock
+/// (`lucias_menu::knobs::clock`): the host's count until WORLD > SPEED or
+/// SLOW MOTION changes the rate, then a count that runs at that rate.
+///
+/// Why: the menu's two items asked for a clock of ours (`clock::HOOKED`)
+/// that nothing put in, so they always said "Not available". The title
+/// times its simulation with this counter (`api-ms-win-core-profile`); its
+/// frequency stays the host's (`QueryPerformanceFrequency` is not ours), and
+/// `GetTickCount64` and the system time are left alone. Only the title's
+/// import comes here: the layer's own calls go to the host.
+pub extern "system" fn QueryPerformanceCounter(count: *mut i64) -> i32 {
+    use lucias_menu::knobs::clock;
+    use std::sync::atomic::Ordering::Relaxed;
+    if count.is_null() {
+        return 0;
+    }
+    if !clock::HOOKED.load(Relaxed) {
+        clock::HOOKED.store(true, Relaxed);
+    }
+    // SAFETY: the title's out pointer, checked for null above.
+    unsafe { count.write(clock::title(clock::host_now())) };
+    1
+}
+
 pub(crate) fn module() -> HleModule {
     HleModule {
         name: "kernel",
@@ -1270,6 +1294,7 @@ pub(crate) fn module() -> HleModule {
             "api-ms-win-core-errorhandling-*",
             "api-ms-win-core-processenvironment-*",
             "api-ms-win-crt-runtime-*",
+            "api-ms-win-core-profile-*",
         ],
         exports: vec![
             hle_export!(__p___argc),
@@ -1299,6 +1324,7 @@ pub(crate) fn module() -> HleModule {
             hle_export!(TerminateProcess),
             hle_export!(SetUnhandledExceptionFilter),
             hle_export!(SetThreadPriority),
+            hle_export!(QueryPerformanceCounter),
             #[cfg(windows)]
             hle_export!(SetThreadGroupAffinity),
         ],
