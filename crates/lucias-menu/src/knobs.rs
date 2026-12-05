@@ -209,6 +209,8 @@ pub static RECORD: Owned<bool> = Owned::new();
 /// Steady 30: the title's frames held to 15 a second and frame generation at 2x, a frame
 /// shown every 33 ms (the renderer's frame clock and frame generation; switched live).
 pub static STEADY_30: Owned<bool> = Owned::new();
+/// Steady 40: 20 rendered a second, 40 shown with frame generation 2x.
+pub static STEADY_40: Owned<bool> = Owned::new();
 /// The audio decoder thread's priority: 0 normal, 1 above normal, 2 highest, 3 time critical
 /// (the runtime's XMA decoder, `LUCIAS_XMA_PRIORITY`; changed live).
 pub static AUDIO_PRIORITY: Owned<f32> = Owned::new();

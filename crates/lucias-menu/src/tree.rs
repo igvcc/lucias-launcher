@@ -506,8 +506,13 @@ pub fn pages() -> Vec<Page> {
             ),
             toggle(
                 "display.steady_30",
-                "EXP: Steady 30 (frame gen)",
-                "A frame every 33 ms: the game renders 15 a second and frame generation (2x) makes the rest. The time left over loads textures sooner. Off: as before.",
+                "Steady 30 (frame gen)",
+                "A frame every 33 ms: the game renders 15 a second and frame generation (2x) makes the rest. Measured on an RTX 3070: 0 hitches a minute (7 without), half the card's load. The time left over loads textures sooner.",
+            ),
+            toggle(
+                "display.steady_40",
+                "EXP: Steady 40 (frame gen)",
+                "A frame every 25 ms: the game renders 20 a second, frame generation (2x) the rest. Holds where the game renders 20 or more most of the time.",
             ),
         ],
     };
@@ -713,6 +718,7 @@ impl Backend for Lucias {
             }
             "display.panel" => Value::Bool(knobs::PANEL.get().unwrap_or(false)),
             "display.steady_30" => Value::Bool(knobs::STEADY_30.get().unwrap_or(false)),
+            "display.steady_40" => Value::Bool(knobs::STEADY_40.get().unwrap_or(false)),
             "tune.spare" | "tune.fg_rearm" | "tune.submit_core" | "tune.coalesce" | "tune.exp_late_fence"
             | "tune.exp_due_index" | "tune.next_pack_small" | "tune.next_off_line" | "tune.next_no_mirror"
             | "tune.next_lazy_back" | "tune.next_present_queue" => {
@@ -741,6 +747,7 @@ impl Backend for Lucias {
             }
             ("display.panel", Value::Bool(on)) => knobs::PANEL.set(on)?,
             ("display.steady_30", Value::Bool(on)) => knobs::STEADY_30.set(on)?,
+            ("display.steady_40", Value::Bool(on)) => knobs::STEADY_40.set(on)?,
             (id, Value::Bool(on)) if id.starts_with("tune.") => {
                 let hook = knobs::tune().ok_or(NO_TUNE)?;
                 return (hook.set)(id, f64::from(u8::from(on))).map(Some);
@@ -806,11 +813,12 @@ impl Backend for Lucias {
             "display.panel" if !knobs::PANEL.there() => Err(NO_PANEL.into()),
             "misc.record" if !knobs::RECORD.there() => Err(NO_RECORD.into()),
             "display.steady_30" if !knobs::STEADY_30.there() => Err(NO_STEADY.into()),
+            "display.steady_40" if !knobs::STEADY_40.there() => Err(NO_STEADY.into()),
             "tune.audio" if !knobs::AUDIO_PRIORITY.there() => Err("Not available: no audio decoded yet in this run.".into()),
             "tune.audio" => Ok(()),
             id if id.starts_with("tune.") => knobs::tune().map(|_| ()).ok_or_else(|| NO_TUNE.into()),
             "display.sharpen" | "misc.fps_cap" | "misc.screenshot" | "display.panel"
-            | "misc.record" | "display.steady_30" => Ok(()),
+            | "misc.record" | "display.steady_30" | "display.steady_40" => Ok(()),
             "world.speed" | "world.slow_motion"
                 if !knobs::clock::HOOKED.load(Ordering::Relaxed) =>
             {

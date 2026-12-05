@@ -608,35 +608,60 @@ fn set_cap(cap: Cap) -> Result<(), String> {
 }
 
 /// Steady 30's frame interval: 15 rendered frames a second, 30 shown with frame generation 2x.
+/// Measured (RTX 3070, Ryzen 9 5900X, DLSS Quality, 180 s, 2026-12-05) against frame
+/// generation without a cap: 0 hitches a minute against 7, frame-to-frame variability 4 ms
+/// against 26.9, the processor 40 % busy against 67 and the card 56 % against 89; 1 % low of the
+/// rendered frames 13.6.
 const STEADY_INTERVAL: std::time::Duration = std::time::Duration::from_micros(66_667);
+/// Steady 40's: 20 rendered, 40 shown (with that much left over at Steady 30, for PCs that
+/// render 20 a second most of the time).
+const STEADY_40_INTERVAL: std::time::Duration = std::time::Duration::from_micros(50_000);
 
-/// While Steady 30 is on: the frame interval and the frame generation asked before it.
-static STEADY: std::sync::Mutex<Option<(std::time::Duration, u32)>> = std::sync::Mutex::new(None);
+/// While a Steady mode is on: the frame interval and the frame generation asked before it, and
+/// the interval of the mode.
+static STEADY: std::sync::Mutex<Option<(std::time::Duration, u32, std::time::Duration)>> = std::sync::Mutex::new(None);
 
 fn steady() -> bool {
-    STEADY.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    STEADY.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|s| s.2 == STEADY_INTERVAL)
+}
+
+fn steady_40() -> bool {
+    STEADY.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|s| s.2 == STEADY_40_INTERVAL)
+}
+
+fn set_steady(on: bool) -> Result<(), String> {
+    set_steady_at(on, STEADY_INTERVAL)
+}
+
+fn set_steady_40(on: bool) -> Result<(), String> {
+    set_steady_at(on, STEADY_40_INTERVAL)
 }
 
 /// Steady 30 on: the frame clock to 15 a second and frame generation to 2x, what was before kept;
 /// off: those put back. Frame generation must have been set up at the start (it is planned then).
-fn set_steady(on: bool) -> Result<(), String> {
+fn set_steady_at(on: bool, mode: std::time::Duration) -> Result<(), String> {
     let mut steady = STEADY.lock().unwrap_or_else(|e| e.into_inner());
     if on {
-        if steady.is_some() {
-            return Ok(());
+        if let Some(s) = steady.as_mut() {
+            // From one Steady mode to the other: what was before stays as kept.
+            s.2 = mode;
+            crate::frame::set_interval_live(mode);
+        } else {
+            if !crate::streamline::framegen_live() {
+                return Err("Not available: frame generation was not set up at this start (F1: frame generation on, then restart).".into());
+            }
+            let interval = crate::frame::interval_now().unwrap_or_else(crate::frame::title_interval);
+            *steady = Some((interval, crate::streamline::framegen_wanted_now(), mode));
+            crate::frame::set_interval_live(mode);
+            crate::streamline::set_framegen(2);
         }
-        if !crate::streamline::framegen_live() {
-            return Err("Not available: frame generation was not set up at this start (F1: frame generation on, then restart).".into());
-        }
-        let interval = crate::frame::interval_now().unwrap_or_else(crate::frame::title_interval);
-        *steady = Some((interval, crate::streamline::framegen_wanted_now()));
-        crate::frame::set_interval_live(STEADY_INTERVAL);
-        crate::streamline::set_framegen(2);
-    } else if let Some((interval, fg)) = steady.take() {
+    } else if steady.as_ref().is_some_and(|s| s.2 == mode)
+        && let Some((interval, fg, _)) = steady.take()
+    {
         crate::frame::set_interval_live(interval);
         crate::streamline::set_framegen(fg);
     }
-    tracing::info!(on, "Steady 30 (F4 menu): 15 rendered frames a second and frame generation 2x");
+    tracing::info!(on, interval_us = mode.as_micros() as u64, "Steady mode (F4 menu): a capped render rate and frame generation 2x");
     Ok(())
 }
 
@@ -679,6 +704,7 @@ fn provide() {
         );
         knobs::FPS_CAP.provide(cap, set_cap);
         knobs::STEADY_30.provide(steady, set_steady);
+        knobs::STEADY_40.provide(steady_40, set_steady_40);
         knobs::provide_tune(knobs::TuneHook { get: crate::live::get, set: crate::live::set });
         #[cfg(feature = "diagnostics")]
         knobs::RECORD.provide(recording, set_recording);
