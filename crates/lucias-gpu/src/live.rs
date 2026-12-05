@@ -52,16 +52,60 @@ pub(crate) fn pass_ms() -> Option<u64> {
     set_or_none(&PASS_MS).map(u64::from)
 }
 
+/// The start's value of a setting saved by this page ([`persist`]) that has no switch of its own.
+fn start_env(name: &str) -> Option<u32> {
+    std::env::var(name).ok().and_then(|v| v.trim().parse().ok())
+}
+
 pub(crate) fn compile_low() -> Option<usize> {
-    set_or_none(&COMPILE_LOW).map(|n| n as usize)
+    static START: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    set_or_none(&COMPILE_LOW)
+        .or_else(|| *START.get_or_init(|| start_env("LUCIAS_COMPILE_LOW_MOST").filter(|&n| n > 0)))
+        .map(|n| n as usize)
 }
 
 pub(crate) fn spare_on() -> bool {
-    !SPARE_OFF.load(Relaxed)
+    static START_OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if CHANGED_SPARE.load(Relaxed) {
+        return !SPARE_OFF.load(Relaxed);
+    }
+    !*START_OFF.get_or_init(|| start_env("LUCIAS_SPARE_TEXTURES") == Some(0))
 }
 
 pub(crate) fn fg_rearm_on() -> bool {
-    !FG_REARM_OFF.load(Relaxed)
+    static START_OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if CHANGED_REARM.load(Relaxed) {
+        return !FG_REARM_OFF.load(Relaxed);
+    }
+    !*START_OFF.get_or_init(|| start_env("LUCIAS_FRAMEGEN_REARM_OFF") == Some(1))
+}
+
+/// The page changed these switches: the start's value no longer counts.
+static CHANGED_SPARE: AtomicBool = AtomicBool::new(false);
+static CHANGED_REARM: AtomicBool = AtomicBool::new(false);
+
+/// Saves a change into the settings file `lucias play` reads at every start (the one the F1
+/// menu saves to, only that line changed), under the switch read at the start: the page's
+/// settings hold from one start to the next. A failure is logged and changes nothing now.
+pub fn persist(name: &str, value: &str) {
+    // (Tests set values: never into the player's file.)
+    if cfg!(test) {
+        return;
+    }
+    let Some(path) = crate::host::settings_file() else { return };
+    let done = (|| -> std::io::Result<()> {
+        let path = crate::host::followed_link(&path)?;
+        let previous = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e),
+        };
+        let text = crate::host::merged_settings(&previous, &[(name, value)]);
+        crate::host::write_whole(&path, text.as_bytes())
+    })();
+    if let Err(error) = done {
+        tracing::warn!(name, %error, "live setting not saved for the next start");
+    }
 }
 
 /// The value the menu shows for `id`: what is in force now.
@@ -97,31 +141,44 @@ pub(crate) fn set(id: &str, value: f64) -> Result<String, String> {
     let whole = |lo: f64, hi: f64| value.round().clamp(lo, hi) as u32;
     let said = match id {
         "tune.room" => {
+            persist("LUCIAS_TEXTURE_ROOM_PERCENT", &whole(50.0, 97.0).to_string());
             ROOM_PERCENT.store(whole(50.0, 97.0), Relaxed);
             format!("Textures may fill {} % of the card's budget.", whole(50.0, 97.0))
         }
         "tune.soft" => {
+            persist("LUCIAS_TEXTURE_SOFT_MB", &whole(500.0, 16_000.0).to_string());
             SOFT_MB.store(whole(500.0, 16_000.0), Relaxed);
             format!("Host copies of textures past {} MB are let go when idle.", whole(500.0, 16_000.0))
         }
         "tune.pass" => {
+            persist("LUCIAS_TEXSPK_PASS_MS", &whole(1.0, 100.0).to_string());
             PASS_MS.store(whole(1.0, 100.0), Relaxed);
             format!("Textures get {} ms a frame.", whole(1.0, 100.0))
         }
         "tune.compile" => {
+            persist("LUCIAS_COMPILE_LOW_MOST", &whole(1.0, 8.0).to_string());
             COMPILE_LOW.store(whole(1.0, 8.0), Relaxed);
             format!("{} shader compiles at once when free memory is low.", whole(1.0, 8.0))
         }
         "tune.spare" => {
+            persist("LUCIAS_SPARE_TEXTURES", if value < 0.5 { "0" } else { "1" });
+            CHANGED_SPARE.store(true, Relaxed);
             SPARE_OFF.store(value < 0.5, Relaxed);
             if value < 0.5 { "Spare frame time no longer goes to textures." } else { "Spare frame time goes to textures." }.to_owned()
         }
         "tune.fg_rearm" => {
+            persist("LUCIAS_FRAMEGEN_REARM_OFF", if value < 0.5 { "1" } else { "0" });
+            CHANGED_REARM.store(true, Relaxed);
             FG_REARM_OFF.store(value < 0.5, Relaxed);
             if value < 0.5 { "Frame generation is not switched again after stalls." } else { "Frame generation is switched again after stalls." }.to_owned()
         }
-        "tune.submit_core" => crate::cores::set_submit_alone_live(value >= 0.5)?,
+        "tune.submit_core" => {
+            let said = crate::cores::set_submit_alone_live(value >= 0.5)?;
+            persist("LUCIAS_SUBMIT_CORE_ALONE", if value >= 0.5 { "1" } else { "0" });
+            said
+        }
         "tune.coalesce" => {
+            persist("LUCIAS_THIN_COALESCE", if value >= 0.5 { "1" } else { "0" });
             COALESCE.store(if value >= 0.5 { 2 } else { 1 }, Relaxed);
             if value >= 0.5 { "Repeated state calls are left out." } else { "Every state call is translated." }.to_owned()
         }

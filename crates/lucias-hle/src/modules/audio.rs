@@ -914,6 +914,25 @@ fn voice_log(xma: &Xma) {
 /// submission's load and the audio lagged and stuttered (#1970). At the
 /// helpers' level it takes its turn again; a user of many cores who
 /// rather keeps the decoder out of the way of everything sets 0.
+/// The decoder thread's priority as the F4 menu's Tuning page asks it (`i32::MIN`: as it
+/// started), and as it is now. Audio that stuttered at a steady 20 fps on a Ryzen 9 5900X
+/// (2026-12-05) with the processor 93 % busy: the decoder runs at the level of a dozen
+/// threads of ours (list translators, helpers), and a voice's ring may run dry, as #1970 saw.
+static PRIORITY_WANT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(i32::MIN);
+static PRIORITY_NOW: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
+
+/// The menu's value for a priority: 0 normal, 1 above normal, 2 highest, 3 time critical.
+fn menu_of(priority: i32) -> f32 {
+    if priority >= 15 { 3.0 } else { priority.clamp(0, 2) as f32 }
+}
+
+fn priority_of(menu: f32) -> i32 {
+    match menu.round() as i32 {
+        3.. => 15,
+        n => n.clamp(0, 2),
+    }
+}
+
 fn wake_decoder() {
     static DECODER: OnceLock<std::thread::Thread> = OnceLock::new();
     DECODER
@@ -921,8 +940,19 @@ fn wake_decoder() {
             let priority = std::env::var("LUCIAS_XMA_PRIORITY")
                 .ok()
                 .and_then(|v| v.trim().parse::<i32>().ok())
-                .map_or(1, |p| p.clamp(-2, 2));
+                .map_or(1, |p| if p >= 15 { 15 } else { p.clamp(-2, 2) });
             tracing::info!(priority, "XMA decoder: thread (LUCIAS_XMA_PRIORITY)");
+            PRIORITY_NOW.store(priority, std::sync::atomic::Ordering::Relaxed);
+            lucias_menu::knobs::AUDIO_PRIORITY.provide(
+                || menu_of(PRIORITY_NOW.load(std::sync::atomic::Ordering::Relaxed)),
+                |menu| {
+                    let p = priority_of(menu);
+                    PRIORITY_WANT.store(p, std::sync::atomic::Ordering::Relaxed);
+                    tracing::info!(priority = p, "live setting (F4 Tuning): the audio decoder's priority");
+                    lucias_gpu::persist_setting("LUCIAS_XMA_PRIORITY", &p.to_string());
+                    Ok(())
+                },
+            );
             std::thread::Builder::new()
                 .name("lucias XMA decoder".into())
                 .spawn(move || {
@@ -933,6 +963,17 @@ fn wake_decoder() {
                         unsafe { SetThreadPriority(GetCurrentThread(), priority) };
                     }
                     loop {
+                        let want = PRIORITY_WANT.swap(i32::MIN, std::sync::atomic::Ordering::Relaxed);
+                        #[cfg(windows)]
+                        if want != i32::MIN {
+                            use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+                            // SAFETY: this thread's own priority.
+                            if unsafe { SetThreadPriority(GetCurrentThread(), want) } != 0 {
+                                PRIORITY_NOW.store(want, std::sync::atomic::Ordering::Relaxed);
+                            }
+                        }
+                        #[cfg(not(windows))]
+                        let _ = want;
                         #[cfg(feature = "diagnostics")]
                         voice_log(&xma());
                         xma().pump();

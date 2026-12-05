@@ -286,6 +286,10 @@ mod sampled;
 #[cfg(windows)]
 pub mod shader_cache;
 pub(crate) mod live;
+/// Saves a setting into the settings file read at every start (the F4 Tuning page's way).
+pub fn persist_setting(name: &str, value: &str) {
+    live::persist(name, value);
+}
 #[cfg(windows)]
 mod memory;
 #[cfg(windows)]

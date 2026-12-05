@@ -548,6 +548,12 @@ pub fn pages() -> Vec<Page> {
                 "Submit thread on its own core",
                 "The thread every frame waits for gets one physical core to itself (no second thread on it). For 6+ core CPUs with SMT, as a Ryzen 5900X.",
             ),
+            Item::new(
+                "tune.audio",
+                "Audio decoder priority",
+                "0 normal, 1 above normal (default), 2 highest, 3 time critical. Higher: sound stays smooth while the processor is busy.",
+                Kind::Number { min: 0.0, max: 3.0, step: 1.0, decimals: 0, suffix: "" },
+            ),
             toggle(
                 "tune.coalesce",
                 "Skip repeated state calls",
@@ -645,6 +651,7 @@ impl Backend for Lucias {
             "tune.spare" | "tune.fg_rearm" | "tune.submit_core" | "tune.coalesce" => {
                 Value::Bool(knobs::tune().and_then(|t| (t.get)(id)).is_some_and(|v| v >= 0.5))
             }
+            "tune.audio" => knobs::AUDIO_PRIORITY.get().map_or(Value::None, |v| Value::Number(f64::from(v))),
             id if id.starts_with("tune.") => {
                 knobs::tune().and_then(|t| (t.get)(id)).map_or(Value::None, Value::Number)
             }
@@ -670,6 +677,10 @@ impl Backend for Lucias {
             (id, Value::Bool(on)) if id.starts_with("tune.") => {
                 let hook = knobs::tune().ok_or(NO_TUNE)?;
                 return (hook.set)(id, f64::from(u8::from(on))).map(Some);
+            }
+            ("tune.audio", Value::Number(v)) => {
+                knobs::AUDIO_PRIORITY.set(v as f32)?;
+                return Ok(Some(format!("Audio decoder priority {}.", v.round())));
             }
             (id, Value::Number(v)) if id.starts_with("tune.") => {
                 let hook = knobs::tune().ok_or(NO_TUNE)?;
@@ -728,6 +739,8 @@ impl Backend for Lucias {
             "display.panel" if !knobs::PANEL.there() => Err(NO_PANEL.into()),
             "misc.record" if !knobs::RECORD.there() => Err(NO_RECORD.into()),
             "display.steady_30" if !knobs::STEADY_30.there() => Err(NO_STEADY.into()),
+            "tune.audio" if !knobs::AUDIO_PRIORITY.there() => Err("Not available: no audio decoded yet in this run.".into()),
+            "tune.audio" => Ok(()),
             id if id.starts_with("tune.") => knobs::tune().map(|_| ()).ok_or_else(|| NO_TUNE.into()),
             "display.sharpen" | "misc.fps_cap" | "misc.screenshot" | "display.panel"
             | "misc.record" | "display.steady_30" => Ok(()),
