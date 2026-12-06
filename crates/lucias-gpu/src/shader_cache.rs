@@ -418,7 +418,7 @@ fn shader_variant_as(container: &[u8], link: Option<MeshLink<'_>>, masked: bool)
         .map_err(|e| e.to_string())
     };
     let key = variant_key(build(), link.as_ref(), masked);
-    let shader = match CACHE.get() {
+    let mut shader = match CACHE.get() {
         // A program with a loop limit of its own (`LUCIAS_SHADER_LOOP_LIMIT_OF`) has its own
         // key, the variant's with the limit; every other program keeps the one it had.
         Some(cache) => match lucias_shader::emit::program_loop_limit(container) {
@@ -433,10 +433,67 @@ fn shader_variant_as(container: &[u8], link: Option<MeshLink<'_>>, masked: bool)
         },
         None => translate(container),
     }?;
+    maybe_dump_or_override(container, &mut shader);
     // Its static samplers into the list every process makes them from.
     #[cfg(windows)]
     crate::pipeline::samplers::know(&shader.static_samplers);
     Ok(shader)
+}
+
+/// Optional Faza 1/3 hooks (`LUCIAS_SHADER_DUMP=<dir>`, `LUCIAS_SHADER_DUMP_HASHES=<csv>`,
+/// `LUCIAS_SHADER_OVERRIDES=<dir>`), all off by default (zero cost when unset).
+fn maybe_dump_or_override(container: &[u8], shader: &mut HostShader) {
+    static DUMP_DIR: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    static DUMP_FILTER: OnceLock<Option<Vec<String>>> = OnceLock::new();
+    static OVERRIDE_DIR: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    let dump_dir = DUMP_DIR.get_or_init(|| {
+        std::env::var_os("LUCIAS_SHADER_DUMP")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+    });
+    let override_dir = OVERRIDE_DIR.get_or_init(|| {
+        std::env::var_os("LUCIAS_SHADER_OVERRIDES")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+    });
+    if dump_dir.is_none() && override_dir.is_none() {
+        return;
+    }
+    let hex = blake3::hash(container).to_hex();
+    let hash16 = &hex[..16];
+    if let Some(dir) = dump_dir {
+        let wanted = DUMP_FILTER.get_or_init(|| {
+            std::env::var("LUCIAS_SHADER_DUMP_HASHES")
+                .ok()
+                .map(|s| s.split(',').map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty()).collect::<Vec<_>>())
+                .filter(|v| !v.is_empty())
+        });
+        if wanted.as_ref().is_none_or(|list| list.iter().any(|h| h == hash16)) {
+            let _ = std::fs::create_dir_all(dir);
+            let bin_path = dir.join(format!("{hash16}.bin"));
+            if !bin_path.exists() {
+                let _ = std::fs::write(&bin_path, container);
+                let _ = std::fs::write(dir.join(format!("{hash16}.dxil")), &shader.dxil);
+                let meta = format!(
+                    "hash={hash16}\ncontainer_bytes={}\ndxil_bytes={}\nroot_uavs={:?}\nstatic_samplers={}\n",
+                    container.len(),
+                    shader.dxil.len(),
+                    shader.root_uavs,
+                    shader.static_samplers.len(),
+                );
+                let _ = std::fs::write(dir.join(format!("{hash16}.txt")), meta);
+            }
+        }
+    }
+    if let Some(dir) = override_dir {
+        let ov_path = dir.join(format!("{hash16}.dxil"));
+        if let Ok(bytes) = std::fs::read(&ov_path)
+            && !bytes.is_empty()
+        {
+            tracing::info!(shader = %hash16, bytes = bytes.len(), "loaded DXIL shader override (LUCIAS_SHADER_OVERRIDES)");
+            shader.dxil = bytes;
+        }
+    }
 }
 
 /// The cache entry's converter: the build and the container in, the

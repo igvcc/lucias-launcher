@@ -494,7 +494,8 @@ pub fn run(
     let exe = found.as_path();
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let mut prepared = lucias_loader::prepare(&original)?;
-    let hash = prepared.original_hash.to_hex();
+    let orig_hash = prepared.original_hash;
+    let hash = orig_hash.to_hex();
     let build = lucias_game::identify(&hash);
     match build {
         Some(build) => {
@@ -841,6 +842,14 @@ pub fn run(
         let known = build.map_or(&[][..], |b| b.write_sites);
         // SAFETY: the image stays mapped, and nothing of it has run yet.
         unsafe { lucias_loader::write_sites::apply_asked(&image_name, image.base(), size, known) };
+        // Opt-in quiet_flags / quiet_stores (`LUCIAS_QUIET_FLAGS=1`, `LUCIAS_QUIET_STORES=1`):
+        // skip redundant writes on unchanged pages to cut GetWriteWatch kernel faults.
+        // SAFETY: image stays mapped and checks exact build hash + expected bytes before patching.
+        let qf = unsafe { lucias_loader::quiet::quiet_flags(image.base(), &orig_hash) };
+        let qs = unsafe { lucias_loader::quiet::quiet_stores(image.base(), &orig_hash) };
+        if qf > 0 || qs > 0 {
+            println!("quiet patches  {qf} flags, {qs} stores");
+        }
     }
     // Descriptor heap hooks (LUCIAS_HEAP_HOOKS=1): every store of the title's
     // into its view heap goes through our view of its pages and notes its

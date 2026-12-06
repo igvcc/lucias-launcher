@@ -82,7 +82,7 @@ const QUIET_FLAGS: &[Patch<'static>] = &[
 ///
 /// # Safety
 /// `base` is the mapped image whose original BLAKE3 is `hash`, and no title code is running yet.
-pub(crate) unsafe fn quiet_flags(base: usize, hash: &blake3::Hash) -> usize {
+pub unsafe fn quiet_flags(base: usize, hash: &blake3::Hash) -> usize {
     if !std::env::var_os(QUIET_FLAGS_ENV).is_some_and(|v| v == "1") {
         return 0;
     }
@@ -157,7 +157,7 @@ fn stores_stub_b(constant: u64) -> Vec<u8> {
 ///
 /// # Safety
 /// `base` is the mapped image whose original BLAKE3 is `hash`, and no title code is running yet.
-pub(crate) unsafe fn quiet_stores(base: usize, hash: &blake3::Hash) -> usize {
+pub unsafe fn quiet_stores(base: usize, hash: &blake3::Hash) -> usize {
     if !std::env::var_os(QUIET_STORES_ENV).is_some_and(|v| v == "1") {
         return 0;
     }

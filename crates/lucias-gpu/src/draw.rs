@@ -1011,7 +1011,7 @@ pub(crate) static HEAP_BUFFER_MICROS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static HEAP_SPLIT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
 /// Passes after which every buffer slot of the heap was looked at again.
-const HEAP_ROUND: u64 = 16;
+const HEAP_ROUND: u64 = 32;
 
 /// Whether the slots looked at again for no write are a part of them at
 /// every pass, each slot at every sixteenth (`LUCIAS_HEAP_SPREAD=0`: all of
@@ -1104,6 +1104,10 @@ impl<T> HeapRanges<T> {
 
     fn ranges(&self) -> impl Iterator<Item = &(T, u64, u64)> {
         self.dense.iter().map(|(_, r)| r)
+    }
+
+    fn dense(&self) -> &[(u32, (T, u64, u64))] {
+        &self.dense
     }
 
     #[cfg(test)]
@@ -2084,28 +2088,95 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
     }
     #[cfg(feature = "diagnostics")]
     let looked = std::time::Instant::now();
-    // Per host copy, the span its picked views cover.
-    let mut spans: crate::host::ByCopy<(std::sync::Arc<crate::shadow::Shadow>, u64, u64)> =
-        std::collections::HashMap::with_capacity_and_hasher(*last_spans, Default::default());
-    let mut views = 0u32;
+    // Per host copy, the span its picked views cover. When there are many
+    // slots, reduce each chunk in parallel on `lucias-views` (no `Arc::clone`
+    // in workers) and merge the compact per-chunk spans here.
+    let dense = ranges.dense();
+    let views = dense.len() as u32;
     let measured = crate::winreads::on();
-    for (shadow, from, to) in ranges.ranges() {
-        views += 1;
-        // Each view shaders may pick (whether one does is not known): `crate::winreads`' wide.
-        if measured {
-            crate::winreads::read(shadow, *from, to - from, crate::winreads::Kind::Wide);
-        }
-        let key = std::sync::Arc::as_ptr(shadow) as usize;
-        let span = spans.entry(key).or_insert_with(|| {
-            crate::shadow::heap_used(shadow);
-            (shadow.clone(), *from, *to)
+    let mut span_index: crate::host::ByCopy<usize> =
+        std::collections::HashMap::with_capacity_and_hasher(*last_spans, Default::default());
+    let mut span_list: Vec<(std::sync::Arc<crate::shadow::Shadow>, u64, u64)> = Vec::with_capacity(*last_spans);
+    let mut last_key = 0usize;
+    let mut last_idx = 0usize;
+    if !measured && dense.len() >= 4096 {
+        let chunks: Vec<&[(u32, (std::sync::Arc<crate::shadow::Shadow>, u64, u64))]> = dense.chunks(8192).collect();
+        let partial: Vec<std::sync::OnceLock<Vec<(usize, &std::sync::Arc<crate::shadow::Shadow>, u64, u64)>>> =
+            chunks.iter().map(|_| Default::default()).collect();
+        crate::land::each_view(false, chunks.len(), &|c| {
+            let mut local_idx: crate::host::ByCopy<usize> =
+                std::collections::HashMap::with_capacity_and_hasher(1024, Default::default());
+            let mut local_list: Vec<(usize, &std::sync::Arc<crate::shadow::Shadow>, u64, u64)> = Vec::with_capacity(1024);
+            let mut lk = 0usize;
+            let mut li = 0usize;
+            for (_, (shadow, from, to)) in chunks[c] {
+                let key = std::sync::Arc::as_ptr(shadow) as usize;
+                let idx = if key == lk && lk != 0 {
+                    li
+                } else {
+                    let i = *local_idx.entry(key).or_insert_with(|| {
+                        let n = local_list.len();
+                        local_list.push((key, shadow, *from, *to));
+                        n
+                    });
+                    lk = key;
+                    li = i;
+                    i
+                };
+                let s = &mut local_list[idx];
+                s.2 = s.2.min(*from);
+                s.3 = s.3.max(*to);
+            }
+            let _ = partial[c].set(local_list);
         });
-        span.1 = span.1.min(*from);
-        span.2 = span.2.max(*to);
+        for chunk in partial.into_iter().filter_map(std::sync::OnceLock::into_inner) {
+            for (key, shadow, from, to) in chunk {
+                let idx = if key == last_key && last_key != 0 {
+                    last_idx
+                } else {
+                    let i = *span_index.entry(key).or_insert_with(|| {
+                        crate::shadow::heap_used(shadow);
+                        let n = span_list.len();
+                        span_list.push((shadow.clone(), from, to));
+                        n
+                    });
+                    last_key = key;
+                    last_idx = i;
+                    i
+                };
+                let span = &mut span_list[idx];
+                span.1 = span.1.min(from);
+                span.2 = span.2.max(to);
+            }
+        }
+    } else {
+        for (shadow, from, to) in ranges.ranges() {
+            // Each view shaders may pick (whether one does is not known): `crate::winreads`' wide.
+            if measured {
+                crate::winreads::read(shadow, *from, to - from, crate::winreads::Kind::Wide);
+            }
+            let key = std::sync::Arc::as_ptr(shadow) as usize;
+            let idx = if key == last_key && last_key != 0 {
+                last_idx
+            } else {
+                let idx = *span_index.entry(key).or_insert_with(|| {
+                    crate::shadow::heap_used(shadow);
+                    let i = span_list.len();
+                    span_list.push((shadow.clone(), *from, *to));
+                    i
+                });
+                last_key = key;
+                last_idx = idx;
+                idx
+            };
+            let span = &mut span_list[idx];
+            span.1 = span.1.min(*from);
+            span.2 = span.2.max(*to);
+        }
     }
-    let copies = spans.len();
+    let copies = span_list.len();
     *last_spans = copies;
-    let bytes: u64 = spans.values().map(|s| s.2 - s.1).sum();
+    let bytes: u64 = span_list.iter().map(|s| s.2 - s.1).sum();
     // Memory that is not write-watched is copied whole by every refresh.
     // It was once refreshed only every 120 frames (unmapped pages read
     // one by one cost 14 GB a frame in run 11, before they were
@@ -2117,10 +2188,10 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
     let every = *EVERY.get_or_init(|| {
         std::env::var("LUCIAS_UNWATCHED_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(1)
     });
-    let mut found = Vec::with_capacity(spans.len());
+    let mut found = Vec::with_capacity(span_list.len());
     if every > 1 {
         let mut next_unwatched = std::collections::HashMap::with_capacity(unwatched.len());
-        for (_, (shadow, from, to)) in spans {
+        for (shadow, from, to) in span_list {
             if shadow.unwatched() {
                 let id = shadow.id();
                 if let Some(&(last, low, high)) = unwatched.get(&id)
@@ -2139,7 +2210,7 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
         if !unwatched.is_empty() {
             unwatched.clear();
         }
-        for (_, (shadow, from, to)) in spans {
+        for (shadow, from, to) in span_list {
             let end = to.min(from + shadow.left(from));
             found.push((shadow, from, end));
         }

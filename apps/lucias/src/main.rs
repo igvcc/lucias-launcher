@@ -5,6 +5,8 @@
 //! Every command reads the user's own files and writes only to stdout or to
 //! the user's cache directory (outside the repository).
 
+#[cfg(windows)]
+mod advisor;
 mod census;
 #[cfg(windows)]
 mod game_actions;
@@ -930,6 +932,10 @@ fn main() -> Result<()> {
             // The mods folder is every path's, not only play's: a script that runs the
             // title directly loads the same DLLs.
             play::load_mods();
+            #[cfg(windows)]
+            if execute {
+                advisor::check();
+            }
             run::run(&exe, unimplemented, strict, execute, console)
         }
         #[cfg(all(windows, feature = "diagnostics"))]

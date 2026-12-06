@@ -29,9 +29,12 @@ use super::*;
 use crate::texture::hoist::{Hoist, Open};
 use std::sync::atomic::AtomicU64;
 
-/// The refreshes one pass found.
+/// The refreshes one pass found, already converted to [`Step`] on the worker
+/// thread so [`take_into`] moves them without cloning ~4,000 `Arc`s on the
+/// submitting thread.
 pub(crate) struct Pass {
-    refreshes: Vec<aside::Refresh>,
+    steps: Vec<Step>,
+    bytes: u64,
 }
 
 static QUEUED: Hoist<Pass> = Hoist::new();
@@ -73,26 +76,22 @@ static STATS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
 /// What a pass found, queued for the next submission; `open` ends after.
 pub(crate) fn push(open: Open<'static, Pass>, refreshes: &[aside::Refresh]) {
     if !refreshes.is_empty() {
+        let mut bytes = 0u64;
+        let steps: Vec<Step> = refreshes
+            .iter()
+            .filter(|(_, from, to)| to > from)
+            .map(|(shadow, from, to)| {
+                bytes += to - from;
+                Step::Refresh(shadow.clone(), *from as usize, (to - from) as usize)
+            })
+            .collect();
         STATS[0].fetch_add(1, Ordering::Relaxed);
         STATS[1].fetch_add(refreshes.len() as u64, Ordering::Relaxed);
-        QUEUED.push(Pass { refreshes: refreshes.to_vec() });
+        if !steps.is_empty() {
+            QUEUED.push(Pass { steps, bytes });
+        }
     }
     drop(open);
-}
-
-/// The steps of what `passes` found, in the order found, and their bytes.
-fn steps(passes: &[Pass]) -> (Vec<Step>, u64) {
-    let mut bytes = 0;
-    let steps = passes
-        .iter()
-        .flat_map(|p| &p.refreshes)
-        .filter(|(_, from, to)| to > from)
-        .map(|(shadow, from, to)| {
-            bytes += to - from;
-            Step::Refresh(shadow.clone(), *from as usize, (to - from) as usize)
-        })
-        .collect();
-    (steps, bytes)
 }
 
 /// At a submission, under its lock, before anything looks at its steps:
@@ -115,11 +114,30 @@ pub(crate) fn take_into(first: &HostList, skipped: bool) {
     if taken.items.is_empty() {
         return;
     }
-    let (steps, bytes) = steps(&taken.items);
-    STATS[2].fetch_add(taken.items.len() as u64, Ordering::Relaxed);
-    STATS[3].fetch_add(steps.len() as u64, Ordering::Relaxed);
+    let items_len = taken.items.len() as u64;
+    let total_steps: usize = taken.items.iter().map(|p| p.steps.len()).sum();
+    let bytes: u64 = taken.items.iter().map(|p| p.bytes).sum();
+    STATS[2].fetch_add(items_len, Ordering::Relaxed);
+    STATS[3].fetch_add(total_steps as u64, Ordering::Relaxed);
     STATS[4].fetch_add(bytes, Ordering::Relaxed);
-    first.deferred().copies.splice(0..0, steps);
+    let mut items = taken.items.into_iter();
+    let mut moved = if items.len() == 1 {
+        items.next().unwrap().steps
+    } else {
+        let mut all = Vec::with_capacity(total_steps);
+        for pass in items {
+            all.extend(pass.steps);
+        }
+        all
+    };
+    let mut deferred = first.deferred();
+    if deferred.copies.is_empty() {
+        deferred.copies = moved;
+    } else {
+        moved.reserve(deferred.copies.len());
+        let tail = std::mem::replace(&mut deferred.copies, moved);
+        deferred.copies.extend(tail);
+    }
 }
 
 /// The five-second line (when on).

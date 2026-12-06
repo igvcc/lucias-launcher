@@ -277,8 +277,8 @@ pub(crate) struct HostHeap {
     /// `SLOT_STRIDES_COUNT` dwords followed by the guest view addresses,
     /// its GPU address and its mapping.
     strides: Option<(ID3D12Resource, u64, usize)>,
-    /// Persistent slots already published, for the remainder rewrite census.
-    published_strides: Slots,
+    /// Last dword written per slot to `strides`, avoiding redundant write-combined writes and reads.
+    strides_held: Vec<std::sync::atomic::AtomicU32>,
     strides_wb: bool,
     /// Title slots with a nonzero guest address, including views whose
     /// physical host descriptor is deferred. Used to clear overwritten slots.
@@ -3645,8 +3645,10 @@ impl HostHeap {
             kept: (0..count + extra).map(|_| Mutex::new(None)).collect(),
             next: Mutex::new(DynamicSlots::new(extra)),
             free: std::sync::atomic::AtomicU32::new(extra),
+            strides_held: (0..if strides.is_some() { (count + extra) as usize } else { 0 })
+                .map(|_| std::sync::atomic::AtomicU32::new(u32::MAX))
+                .collect(),
             strides,
-            published_strides: Slots::new(if sampler || !lucias_shader::emit::view_start_remainder() { 0 } else { count as usize }),
             strides_wb,
             addressed: Slots::new(if sampler { 0 } else { count as usize }),
             buffers: Slots::new(count as usize),
@@ -5749,22 +5751,31 @@ impl HostHeap {
         if let Some((_, _, data)) = &self.strides
             && index < lucias_shader::emit::SLOT_STRIDES_COUNT
         {
-            // SAFETY: inside the mapping; shaders read it while we write (a
-            // single aligned dword: either value is one the slot had, and
-            // dynamic slots are exclusively owned until submission finishes).
-            unsafe {
-                let entry = (*data as *mut u32).add(index as usize);
-                if index < self.count && lucias_shader::emit::view_start_remainder() {
-                    if self.published_strides.contains(index) {
-                        let old = entry.read_volatile();
-                        if (old ^ word) & lucias_shader::emit::VIEW_START_MASK != 0 {
-                            viewstart::REWRITTEN.fetch_add(1, Ordering::Relaxed);
-                        }
-                    } else {
-                        self.published_strides.put(index);
+            let write_wc = if let Some(held) = self.strides_held.get(index as usize) {
+                let old = held.swap(word, Ordering::Relaxed);
+                if old != word {
+                    if old != u32::MAX
+                        && index < self.count
+                        && lucias_shader::emit::view_start_remainder()
+                        && (old ^ word) & lucias_shader::emit::VIEW_START_MASK != 0
+                    {
+                        viewstart::REWRITTEN.fetch_add(1, Ordering::Relaxed);
                     }
+                    true
+                } else {
+                    false
                 }
-                entry.write_volatile(word);
+            } else {
+                true
+            };
+            if write_wc {
+                // SAFETY: inside the mapping; shaders read it while we write (a
+                // single aligned dword: either value is one the slot had, and
+                // dynamic slots are exclusively owned until submission finishes).
+                unsafe {
+                    let entry = (*data as *mut u32).add(index as usize);
+                    entry.write_volatile(word);
+                }
             }
         }
     }

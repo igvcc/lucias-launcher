@@ -124,6 +124,32 @@ const SETTINGS: &[(&str, &str)] = &[
     // submissions on the line's thread in the cases that could send one wrong frame): 5.5-7.5 ms
     // a frame off the busiest thread, 15.3-16.6 fps against 15.0 on the full route.
     ("LUCIAS_SUBMIT_SPLIT", "2"),
+    // 8 worker threads for landing / heap buffer passes.
+    ("LUCIAS_LAND_THREADS", "8"),
+    // 8 threads for heap_buffer_pass descriptor view scans (up from 4).
+    ("LUCIAS_VIEW_THREADS", "8"),
+    // 10 refresh workers with 200 us spin-wait before kernel park (cuts wake latency).
+    ("LUCIAS_WIDE_THREADS", "10"),
+    ("LUCIAS_WIDE_SPIN", "200"),
+    // Measured Ryzen 9 5900X + RTX 3070 bench tuning (2026-12-06).
+    ("LUCIAS_THIN_THREADS", "12"),
+    ("LUCIAS_THIN_COALESCE", "0"),
+    ("LUCIAS_PRESENT_QUEUE", "0"),
+    ("LUCIAS_LATE_FENCE", "0"),
+    ("LUCIAS_SUBMIT_CORE_ALONE", "0"),
+    ("LUCIAS_NARROW_BARRIERS", "all"),
+    ("LUCIAS_CARD_STEPS", "2"),
+    ("LUCIAS_DUE_INDEX", "1"),
+    ("LUCIAS_INPLACE_VIEW", "2"),
+    ("LUCIAS_JOIN_PARTS", "8"),
+    ("LUCIAS_PLACED_REUSE", "1"),
+    ("LUCIAS_NO_MIRROR", "1"),
+    ("LUCIAS_OFF_LINE", "1"),
+    ("LUCIAS_PACK_SMALL", "1"),
+    ("LUCIAS_LAZY_BACK", "1"),
+    ("LUCIAS_PIPELINE_SLOW", "0"),
+    ("LUCIAS_SPARE_TEXTURES", "0"),
+    ("LUCIAS_XMA_PRIORITY", "2"),
     // USER TEST BUILD 2026-12-01: off while the rainbow-texture fault is bisected.
     // ("LUCIAS_OFF_LINE", "1"),
     ("LUCIAS_MAP_THREADS", "1"),
